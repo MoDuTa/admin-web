@@ -34,3 +34,36 @@ jobs:
             echo "::notice::테스트 스크립트가 아직 없습니다. lint·타입·빌드만 검증합니다."
           fi
       - run: npm run build
+
+  docker:
+    name: CI / Docker
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Build production image
+        run: docker build --tag admin-web:ci .
+      - name: Start container
+        id: start
+        run: docker run --detach --name admin-web-smoke --publish 127.0.0.1:3000:3000 admin-web:ci
+      - name: Wait for HTTP 200 on /
+        run: |
+          for attempt in {1..30}; do
+            if http_code=$(curl --silent --show-error --max-time 3 \
+              --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/) && [ "$http_code" = "200" ]; then
+              echo "GET / returned HTTP $http_code"
+              exit 0
+            fi
+            echo "Attempt $attempt/30 returned HTTP $http_code"
+            sleep 2
+          done
+          exit 1
+      - name: Show container logs on failure
+        if: failure() && steps.start.outcome != 'skipped'
+        run: docker logs admin-web-smoke
+      - name: Remove container
+        if: always() && steps.start.outcome == 'success'
+        run: docker rm --force admin-web-smoke
