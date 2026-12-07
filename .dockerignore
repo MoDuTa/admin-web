@@ -1,0 +1,14 @@
+.git
+.github
+.vscode
+node_modules
+.next
+out
+build
+coverage
+.env*
+.npmrc
+*.pem
+*.log
+*.tsbuildinfo
+.DS_Store
