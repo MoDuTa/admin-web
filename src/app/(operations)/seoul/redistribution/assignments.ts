@@ -57,9 +57,9 @@ export function useAssignments() {
     return () => { window.removeEventListener("storage", onStorage); window.removeEventListener(redistributionEvent, refresh); window.removeEventListener("moduta-workspace", refresh); };
   }, [refresh, retry]);
 
-  async function assign(id: string, assignment: Assignment) {
+  async function assign(expected: Proposal, assignment: Assignment) {
     try {
-      const saved = await assignProposal(id, assignment, recordAssignedTask);
+      const saved = await assignProposal(expected.id, assignment, recordAssignedTask, expected);
       setRecoveryError("");
       return saved;
     } catch (failure) {

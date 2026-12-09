@@ -50,7 +50,13 @@ export function vehicleLabel(vehicle: Vehicle): string {
   return `${vehicle.name} · 용량 ${vehicle.capacity}대`;
 }
 
-export function findVehicle(input: string, vehicles: readonly Vehicle[] = fleet): Vehicle | undefined {
-  const identifier = input.trim().split(" · ")[0];
-  return vehicles.find(vehicle => vehicle.id === identifier || vehicle.name === identifier);
+export function findVehicle(id: string, vehicles: readonly Vehicle[] = fleet): Vehicle | undefined {
+  return vehicles.find(vehicle => vehicle.id === id);
+}
+
+/** Compatibility for stored assignments from before vehicle IDs were introduced. */
+export function resolveLegacyVehicle(input: string, vehicles: readonly Vehicle[] = fleet): Vehicle | undefined {
+  const value = input.trim();
+  return findVehicle(value, vehicles) ?? vehicles.find(vehicle => vehicle.name === value)
+    ?? vehicles.find(vehicle => vehicle.name === value.replace(/ · 용량 \d+대$/, ""));
 }

@@ -1,5 +1,5 @@
 import { drivers, proposals, type Assignment, type Proposal } from "@/app/(operations)/seoul/redistribution/proposals";
-import { findVehicle, readFleet, type Vehicle } from "./fleet";
+import { findVehicle, readFleet, resolveLegacyVehicle, type Vehicle } from "./fleet";
 import { storageMessage, withOperationLock } from "./mock-storage";
 
 export const proposalsStorageKey = "moduta.proposals.v1";
@@ -48,8 +48,9 @@ function normalizeAssignment(input: unknown, vehicles = readFleet()): Assignment
     || typeof input.driver !== "string" || typeof input.vehicle !== "string" || !drivers.includes(input.driver)) {
     throw new Error("저장된 기사·차량 정보를 확인할 수 없습니다. 다시 조회해 주세요.");
   }
-  const vehicleId = "vehicleId" in input && typeof input.vehicleId === "string" ? input.vehicleId : input.vehicle;
-  const knownVehicle = findVehicle(vehicleId, vehicles) ?? findVehicle(vehicleId);
+  const vehicleId = "vehicleId" in input && typeof input.vehicleId === "string" ? input.vehicleId : undefined;
+  const knownVehicle = vehicleId ? findVehicle(vehicleId, vehicles) ?? findVehicle(vehicleId)
+    : resolveLegacyVehicle(input.vehicle, vehicles) ?? resolveLegacyVehicle(input.vehicle);
   if (!knownVehicle) throw new Error("등록된 차량을 선택해 주세요.");
   const vehicle = findVehicle(knownVehicle.id, vehicles) ?? knownVehicle;
   return { driver: input.driver, vehicle: vehicle.name, vehicleId: vehicle.id };
@@ -170,10 +171,14 @@ function recordTaskOrThrow(proposal: Proposal, assignment: Assignment, recordTas
   }
 }
 
-export async function assignProposal(id: string, input: Assignment, recordTask: RecordTask): Promise<Assignment> {
+export async function assignProposal(id: string, input: Assignment, recordTask: RecordTask, expected: Proposal): Promise<Assignment> {
   return withOperationLock(() => {
     const proposal = readProposals().find(item => item.id === id);
     if (!proposal) throw new Error("배정할 제안이 없습니다. 목록을 다시 조회해 주세요.");
+    const route = (item: Proposal) => JSON.stringify([item.id, item.origin, item.quantity, item.stops.map(stop => [stop.station, stop.quantity])]);
+    if (!expected || route(proposal) !== route(expected)) {
+      throw new Error("다른 탭에서 제안의 경로 또는 수량을 변경했습니다. 창을 닫고 최신 제안을 확인한 뒤 다시 배정해 주세요.");
+    }
     const existing = readAssignment(proposal);
     const assignment = existing ?? setProposalAssignmentLocked(id, input);
     // A previous attempt may have saved the assignment but failed to save its

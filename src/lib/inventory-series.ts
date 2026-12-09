@@ -10,7 +10,7 @@ const stations: Record<string, InventorySeries> = {
 };
 
 export function inventorySeries(station: string): InventorySeries {
-  if (stations[station]) return stations[station];
+  if (Object.hasOwn(stations, station)) return stations[station];
   const all = Object.values(stations);
   return {
     capacity: all.reduce((sum, item) => sum + item.capacity, 0),

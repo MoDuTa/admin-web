@@ -1,5 +1,7 @@
 # PR #7 CodeRabbit 로컬 수정 기록
 
+최신 리뷰 `6256655315`(기준 `e3c5cbb`)의 추가 수정과 검증은 [최신 리뷰 기록](latest-review.md)을 참고하세요. 아래 내용은 이전 리뷰와 기준 브라우저 검증 이력입니다.
+
 - 대상: `mockup/admin-web`, [리뷰 원문](https://github.com/MoDuTa/admin-web/pull/7#pullrequestreview-6255741216).
 - 인라인 댓글 외 리뷰 본문의 Minor 항목까지 Major 7건 / Minor 21건을 대조했습니다.
 - 아래 상태는 **구현 상태**입니다. 실제 브라우저 검증 결과와 구분합니다.

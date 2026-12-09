@@ -33,6 +33,13 @@ export class MockAuthStorageError extends Error {
   }
 }
 
+export class MockPasswordSavedError extends Error {
+  constructor(action: string) {
+    super(`새 비밀번호는 저장되었지만 ${action}에 실패했습니다. 브라우저 저장소 접근을 허용한 뒤 새 비밀번호로 로그인해 주세요.`);
+    this.name = "MockPasswordSavedError";
+  }
+}
+
 function accessStorage<T>(action: string, operation: () => T): T {
   try {
     return operation();
@@ -112,11 +119,13 @@ export async function finishFirstPassword(password: string) {
   if (readPassword(account.id) !== null) {
     throw new Error("최초 변경이 완료되었습니다. 새 비밀번호로 로그인하세요.");
   }
-  accessStorage("새 비밀번호 또는 로그인 정보를 저장하지 못했습니다.", () => {
+  accessStorage("새 비밀번호를 저장하지 못했습니다.", () => {
     localStorage.setItem(passwordKey(account.id), saved);
+  });
+  try {
     sessionStorage.removeItem(pending);
     sessionStorage.setItem(active, account.id);
-  });
+  } catch { throw new MockPasswordSavedError("로그인 세션 활성화"); }
   return accountHome(account);
 }
 
@@ -163,8 +172,10 @@ export async function finishReset(token: string, password: string) {
   if (!readMail(token)) throw new Error("재설정 링크를 다시 요청하세요.");
   accessStorage("새 비밀번호를 저장하지 못했습니다.", () => {
     localStorage.setItem(passwordKey(account.id), saved);
+  });
+  try {
     localStorage.removeItem(mailKey(account.id));
     if (localStorage.getItem(latestMail) === token) localStorage.removeItem(latestMail);
-  });
-  signOut();
+    signOut();
+  } catch { throw new MockPasswordSavedError("재설정 링크 정리 또는 로그아웃"); }
 }

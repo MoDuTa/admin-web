@@ -27,7 +27,7 @@ function Status({ complete }: { complete: boolean }) {
 function SelectField({ label, value, options, placeholder, disabled, onChange }: {
   label: string;
   value: string;
-  options: string[];
+  options: (string | { value: string; label: string })[];
   placeholder?: string;
   disabled?: boolean;
   onChange: (value: string) => void;
@@ -36,7 +36,7 @@ function SelectField({ label, value, options, placeholder, disabled, onChange }:
     <span className={styles.selectWrap}>
       <select aria-label={label} value={value} onChange={event => onChange(event.target.value)} disabled={disabled} required={Boolean(placeholder)}>
         {placeholder && <option value="" disabled>{placeholder}</option>}
-        {options.map(option => <option key={option}>{option}</option>)}
+        {options.map(option => typeof option === "string" ? <option key={option}>{option}</option> : <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
       <ChevronDown size={13} aria-hidden />
     </span>
@@ -48,13 +48,13 @@ function ProposalDetails({ proposal, assignment, vehicles, disabled, onAssign, o
   assignment?: Assignment;
   vehicles: Vehicle[];
   disabled: boolean;
-  onAssign: (proposalId: string, selection: Assignment) => Promise<void>;
+  onAssign: (expected: Proposal, selection: Assignment) => Promise<void>;
   onEdit: (values: Record<string, string>, expected: Proposal) => Promise<void>;
 }) {
   const [driver, setDriver] = useState("");
   const [vehicle, setVehicle] = useState("");
   const [modal, setModal] = useState<DialogModel | null>(null);
-  const [editingProposal, setEditingProposal] = useState<Proposal | null>(null);
+  const [dialogProposal, setDialogProposal] = useState<Proposal | null>(null);
 
   return (
     <Card className={styles.detail} aria-labelledby="proposal-detail-title">
@@ -79,30 +79,32 @@ function ProposalDetails({ proposal, assignment, vehicles, disabled, onAssign, o
       <div className={styles.assignmentForm}>
         <div className={styles.fieldPair}>
           <label>기사<SelectField label="기사" value={assignment?.driver ?? driver} options={drivers} placeholder="기사 선택" disabled={disabled || Boolean(assignment)} onChange={setDriver} /></label>
-          <label>차량<SelectField label="차량" value={assignment?.vehicle ?? vehicle} options={vehicles.map(vehicle => vehicle.name)} placeholder="차량 선택" disabled={disabled || Boolean(assignment)} onChange={setVehicle} /></label>
+          <label>차량<SelectField label="차량" value={assignment?.vehicleId ?? vehicle} options={vehicles.map(vehicle => ({ value: vehicle.id, label: vehicleLabel(vehicle) }))} placeholder="차량 선택" disabled={disabled || Boolean(assignment)} onChange={setVehicle} /></label>
         </div>
         <div className={styles.actions}>
           <Button type="button" className={styles.edit} variant="outline" disabled={disabled || Boolean(assignment)} onClick={() => {
             const model = dialogFor("제안 수정");
-            setEditingProposal(structuredClone(proposal));
+            setDialogProposal(structuredClone(proposal));
             if (model) setModal({ ...model, fields: model.fields.map(field => ({ ...field,
               value: field.label === "출발 대여소" ? proposal.origin : field.label === "도착 대여소" ? proposal.stops[0].station : field.value,
             })) });
           }}>제안 수정</Button>
-          <Button type="button" className={styles.primaryButton} disabled={disabled || Boolean(assignment)} onClick={() => setModal(dialogFor("기사·차량 배정") ?? null)}>
+          <Button type="button" className={styles.primaryButton} disabled={disabled || Boolean(assignment)} onClick={() => {
+            setDialogProposal(structuredClone(proposal));
+            setModal(dialogFor("기사·차량 배정") ?? null);
+          }}>
             <Truck aria-hidden />{assignment ? assigned : "기사·차량 배정"}
           </Button>
         </div>
       </div>
-      {modal && <ActionDialog model={modal} initialValues={modal.title === "제안 수정" ? { "출발 대여소": proposal.origin, "도착 대여소": proposal.stops[0].station, "이동 수량": String(proposal.quantity) } : { "배정 기사": driver || drivers[0], "배정 차량": vehicleLabel(findVehicle(vehicle, vehicles) ?? vehicles[0]), "상차 / 하차": `${proposal.origin} ${proposal.quantity}대 → ${proposal.stops.map(stop => `${stop.station} ${stop.quantity}대`).join(" · ")}` }} onClose={() => setModal(null)} onConfirm={async values => {
+      {modal && dialogProposal && <ActionDialog model={modal} initialValues={modal.title === "제안 수정" ? { "출발 대여소": dialogProposal.origin, "도착 대여소": dialogProposal.stops[0].station, "이동 수량": String(dialogProposal.quantity) } : { "배정 기사": driver || drivers[0], "배정 차량": (findVehicle(vehicle, vehicles) ?? vehicles[0]).id, "상차 / 하차": `${dialogProposal.origin} ${dialogProposal.quantity}대 → ${dialogProposal.stops.map(stop => `${stop.station} ${stop.quantity}대`).join(" · ")}` }} onClose={() => setModal(null)} onConfirm={async values => {
         if (modal.title === "제안 수정") {
-          if (!editingProposal) throw new Error("수정할 제안을 다시 선택해 주세요.");
-          await onEdit(values, editingProposal);
+          await onEdit(values, dialogProposal);
         }
         else {
           const selectedVehicle = findVehicle(values["배정 차량"], vehicles);
           if (!selectedVehicle) throw new Error("등록된 차량을 선택해 주세요.");
-          await onAssign(proposal.id, { driver: values["배정 기사"], vehicle: selectedVehicle.name, vehicleId: selectedVehicle.id });
+          await onAssign(dialogProposal, { driver: values["배정 기사"], vehicle: selectedVehicle.name, vehicleId: selectedVehicle.id });
         }
       }}/>}
     </Card>
@@ -158,8 +160,9 @@ export function ProposalWorkspace({ initialProposal }: { initialProposal?: strin
     setSelectedId(filtered[nextPage * pageSize]?.id ?? "");
   }
 
-  async function submitAssignment(proposalId: string, selection: Assignment) {
-    await assign(proposalId, selection);
+  async function submitAssignment(expected: Proposal, selection: Assignment) {
+    const proposalId = expected.id;
+    await assign(expected, selection);
     if (filter === pending) {
       setPage(proposalPage(searched, proposalId, pageSize));
       setFilter(allStatuses);

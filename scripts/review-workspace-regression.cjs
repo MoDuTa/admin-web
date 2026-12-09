@@ -40,7 +40,7 @@ const { screens, dialogs } = require("../src/lib/admin-design.ts");
 const { saveWorkspace, recordAssignedTask, requiresSelectedRow } = require("../src/lib/workspace-store.ts");
 const { normalizeDialogValues } = require("../src/lib/dialog-validation.ts");
 const { exceptionDialog } = require("../src/lib/exception-evidence.ts");
-const { readFleet, findVehicle } = require("../src/lib/fleet.ts");
+const { readFleet, findVehicle, resolveLegacyVehicle } = require("../src/lib/fleet.ts");
 const { inventorySeries } = require("../src/lib/inventory-series.ts");
 const { proposals } = require("../src/app/(operations)/seoul/redistribution/proposals.ts");
 const redistribution = require("../src/lib/redistribution-store.ts");
@@ -49,6 +49,7 @@ const panel = name => { const result = screens.find(item => item.name === name)?
 const saved = () => JSON.parse(localStorage.getItem(key));
 const accountPanel = panel("담당자 계정 관리");
 const taskPanel = panel("작업 관리");
+const reviewed = id => redistribution.readProposals().find(item => item.id === id);
 const assignment = { driver: "서준호", vehicle: "성동 02호", vehicleId: "VEH-SD02" };
 const tests = [];
 const test = (name, check) => tests.push([name, check]);
@@ -144,15 +145,15 @@ test("저장소 읽기 차단 시 빈 상태로 덮어쓰지 않음", async () =
 });
 test("차량02의 동일 ID/10대 용량으로 9대 배정 허용", async () => {
   const created = await redistribution.createProposal({ origin: "시험 출발", destination: "시험 도착", quantity: "9", taskType: "재배치" });
-  assert.equal(findVehicle("성동 02호").capacity, 10);
-  await redistribution.assignProposal(created.id, assignment, recordAssignedTask);
+  assert.equal(findVehicle("VEH-SD02").capacity, 10);
+  await redistribution.assignProposal(created.id, assignment, recordAssignedTask, reviewed(created.id));
   assert.equal(redistribution.readRedistributionState().assignments[created.id].vehicleId, "VEH-SD02");
 });
 test("차량 관리 용량 수정은 배정 검증에도 적용", async () => {
   const vehicles = panel("정비센터·차량 관리");
   await saveWorkspace(model("센터·차량 정보 수정"), { "소속 센터": "성수 정비센터", "차량 번호": "성동 02호", "최대 적재 용량": "5대" }, vehicles, vehicles.rows[1]);
   assert.equal(readFleet().find(vehicle => vehicle.id === "VEH-SD02").capacity, 5);
-  await assert.rejects(redistribution.assignProposal("seongsu", assignment, recordAssignedTask), /최대 5대/);
+  await assert.rejects(redistribution.assignProposal("seongsu", assignment, recordAssignedTask, reviewed("seongsu")), /최대 5대/);
 });
 test("동시 생성 둘 다 보존; 복원 목록으로 seongsu 실제 페이지 계산", async () => {
   const create = suffix => redistribution.createProposal({ origin: "출발" + suffix, destination: "도착" + suffix, quantity: "2", taskType: "회수" });
@@ -176,17 +177,17 @@ test("서로 다른 제안 동시 수정 보존, 같은 제안의 오래된 수�
 });
 test("다른 탭이 배정한 후 열려 있던 수정 창 저장 거절", async () => {
   const expected = redistribution.readProposals().find(item => item.id === "seongsu");
-  await redistribution.assignProposal("seongsu", assignment, recordAssignedTask);
+  await redistribution.assignProposal("seongsu", assignment, recordAssignedTask, reviewed("seongsu"));
   await assert.rejects(redistribution.editProposal("seongsu", { origin: expected.origin, destination: expected.stops[0].station, quantity: "8" }, expected), /배정이 완료/);
   assert.equal(redistribution.readProposals().find(item => item.id === "seongsu").quantity, 6);
 });
 test("성수6→뚝섬4/서울숲2, 작업 저장 실패 후 재시도/복구해도 한 건", async () => {
   localStorage.blockWriteKey = key;
-  await assert.rejects(redistribution.assignProposal("seongsu", assignment, recordAssignedTask), /배정은 저장되었지만/);
+  await assert.rejects(redistribution.assignProposal("seongsu", assignment, recordAssignedTask, reviewed("seongsu")), /배정은 저장되었지만/);
   assert.ok(localStorage.getItem(redistribution.assignmentStoragePrefix + "seongsu"));
   localStorage.blockWriteKey = "";
   await redistribution.recoverAssignedTasks(recordAssignedTask);
-  await redistribution.assignProposal("seongsu", assignment, recordAssignedTask);
+  await redistribution.assignProposal("seongsu", assignment, recordAssignedTask, reviewed("seongsu"));
   await redistribution.recoverAssignedTasks(recordAssignedTask);
   const rows = saved().rows[taskPanel.id].filter(row => row.id === "assignment-seongsu");
   assert.equal(rows.length, 1);
@@ -196,7 +197,7 @@ test("성수6→뚝섬4/서울숲2, 작업 저장 실패 후 재시도/복구해
 });
 test("직접 생성한 회수 유형 유지; 재배정 후 목록/상세 한 쌍으로 복구", async () => {
   const proposal = await redistribution.createProposal({ origin: "센터", destination: "대여소", quantity: "3", taskType: "회수" });
-  await redistribution.assignProposal(proposal.id, assignment, recordAssignedTask);
+  await redistribution.assignProposal(proposal.id, assignment, recordAssignedTask, reviewed(proposal.id));
   const row = saved().rows[taskPanel.id].find(row => row.id === "assignment-" + proposal.id);
   assert.equal(row.cells[1].text, "회수");
   assert.equal(row.cells[0].text.startsWith("WK-WK"), false);
@@ -222,6 +223,109 @@ test("재고 선택 변경은 표본/설명 함께 변경, 오류 배지 구분"
   assert.notEqual(inventorySeries("성수역 2번 출구").description, inventorySeries("뚝섬역 5번 출구").description);
   const row = screens.flatMap(screen => screen.panels).flatMap(panel => panel.rows ?? []).find(row => row.id === "290:9935");
   assert.equal(row.cells.find(cell => cell.text === "오류").tone, "red");
+});
+
+test("latest: 배정 창 후 다른 탭의 수량 변경은 배정/작업 모두 저장하지 않음", async () => {
+  const expected = reviewed("seongsu");
+  await redistribution.editProposal(expected.id, { origin: expected.origin, destination: expected.stops[0].station, quantity: "10" }, expected);
+  await assert.rejects(redistribution.assignProposal(expected.id, assignment, recordAssignedTask, expected), /최신 제안을 확인/);
+  assert.equal(localStorage.getItem(redistribution.assignmentStoragePrefix + expected.id), null);
+  assert.equal(localStorage.getItem(key), null);
+  await redistribution.assignProposal(expected.id, assignment, recordAssignedTask, reviewed(expected.id));
+  assert.match(saved().details["assignment-seongsu"].find(fact => fact.label === "이동 경로").value, /10대 → .*8대.*2대/);
+});
+test("latest: 총수량이 같아도 출발지/하차지/순서/분할 수량 변경은 각각 거절", async () => {
+  const expected = reviewed("seongsu");
+  const changes = [
+    item => { item.origin = "마장역 2번 출구"; },
+    item => { item.stops[0].station = "금호역 1번 출구"; },
+    item => { item.stops.reverse(); },
+    item => { item.stops[0].quantity = 3; item.stops[1].quantity = 3; },
+  ];
+  for (const change of changes) {
+    const items = structuredClone(proposals);
+    change(items.find(item => item.id === expected.id));
+    localStorage.setItem(redistribution.proposalsStorageKey, JSON.stringify(items));
+    await assert.rejects(redistribution.assignProposal(expected.id, assignment, recordAssignedTask, expected), /최신 제안을 확인/);
+    assert.equal(localStorage.getItem(redistribution.assignmentStoragePrefix + expected.id), null);
+    assert.equal(localStorage.getItem(key), null);
+  }
+});
+test("latest: 배정 스냅숏 비교도 동일 작업 잠금 안에서 최신 값을 읽음", async () => {
+  const expected = reviewed("seongsu");
+  let checks = 0;
+  navigator.locks.request = async (_name, action) => {
+    checks++;
+    const items = structuredClone(proposals);
+    items.find(item => item.id === expected.id).origin = "잠금 대기 중 변경";
+    localStorage.setItem(redistribution.proposalsStorageKey, JSON.stringify(items));
+    return action();
+  };
+  await assert.rejects(redistribution.assignProposal(expected.id, assignment, recordAssignedTask, expected), /최신 제안을 확인/);
+  assert.equal(checks, 1);
+  assert.equal(localStorage.getItem(redistribution.assignmentStoragePrefix + expected.id), null);
+});
+test("latest: 구분자가 있는 신규 차량은 ID/이름/용량으로 배정과 복구 유지", async () => {
+  const vehicles = panel("정비센터·차량 관리");
+  await saveWorkspace(model("센터·차량 등록"), { "차량 식별 번호": "성동 · 예비 06호", "소속 센터": "성수 정비센터", "적재 용량": "12대" }, vehicles);
+  const vehicle = readFleet().find(item => item.name === "성동 · 예비 06호");
+  assert.ok(vehicle);
+  assert.equal(vehicle.capacity, 12);
+  assert.equal(findVehicle(vehicle.id, readFleet()).name, vehicle.name);
+  await redistribution.assignProposal("seongsu", { driver: "서준호", vehicle: vehicle.name, vehicleId: vehicle.id }, recordAssignedTask, reviewed("seongsu"));
+  await redistribution.recoverAssignedTasks(recordAssignedTask);
+  assert.equal(redistribution.readRedistributionState().assignments.seongsu.vehicleId, vehicle.id);
+  assert.equal(saved().rows[taskPanel.id].filter(item => item.id === "assignment-seongsu").length, 1);
+  assert.ok(saved().details["assignment-seongsu"].some(fact => fact.value === "서준호 · 성동 · 예비 06호"));
+  const task = saved().rows[taskPanel.id].find(item => item.id === "assignment-seongsu");
+  await saveWorkspace(model("작업 재배정"), { "새 기사 / 차량": JSON.stringify(["홍도윤", vehicle.id]), "변경 사유": "ID 선택 유지" }, taskPanel, task);
+  await redistribution.recoverAssignedTasks(recordAssignedTask);
+  assert.equal(redistribution.readRedistributionState().assignments.seongsu.vehicleId, vehicle.id);
+  assert.deepEqual(saved().details[task.id].filter(fact => fact.label === "기사 / 차량"), [{ label: "기사 / 차량", value: "홍도윤 · 성동 · 예비 06호" }]);
+  const oversized = await redistribution.createProposal({ origin: "A", destination: "B", quantity: "13", taskType: "회수" });
+  await assert.rejects(redistribution.assignProposal(oversized.id, { driver: "서준호", vehicle: vehicle.name, vehicleId: vehicle.id }, recordAssignedTask, oversized), /최대 12대/);
+});
+test("latest: ID 없는 이전 배정 이름/표시 문자열과 시드 배정도 계속 조회", () => {
+  for (const vehicle of ["성동 02호", "성동 02호 · 용량 8대"]) {
+    localStorage.setItem(redistribution.assignmentStoragePrefix + "seongsu", JSON.stringify({ driver: "서준호", vehicle }));
+    assert.equal(redistribution.readRedistributionState().assignments.seongsu.vehicleId, "VEH-SD02");
+  }
+  assert.equal(resolveLegacyVehicle("성동 · 예비 06호 · 용량 12대", [{ id: "six", name: "성동 · 예비 06호", capacity: 12 }]).id, "six");
+});
+test("latest: 정상 v2 + 손상 v1은 기존 행을 보존하며 저장 가능", async () => {
+  await saveWorkspace(model("담당자 계정 발급"), { "담당자 이름": "기존 계정" }, accountPanel);
+  const existing = saved().rows[accountPanel.id][0];
+  localStorage.setItem("moduta.workspace.v1", "broken-json");
+  await saveWorkspace(model("담당자 계정 발급"), { "담당자 이름": "새 계정" }, accountPanel);
+  assert.deepEqual(saved().rows[accountPanel.id][1], existing);
+});
+test("latest: 비활성 v1 읽기/키 정리/삭제 실패는 v2 조회/저장을 차단하지 않음", async () => {
+  localStorage.setItem(key, JSON.stringify({ rows: {}, details: {}, outcomes: {} }));
+  localStorage.setItem("moduta.workspace.v1", JSON.stringify({ rows: {}, details: { pg: [{ label: "인증 키", value: "old-secret" }] }, outcomes: {} }));
+  localStorage.blockWriteKey = "moduta.workspace.v1";
+  const originalRemove = localStorage.removeItem.bind(localStorage);
+  localStorage.removeItem = name => { if (name === "moduta.workspace.v1") throw new Error("blocked cleanup"); originalRemove(name); };
+  await saveWorkspace(model("담당자 계정 발급"), { "담당자 이름": "첫 저장" }, accountPanel);
+  const originalRead = localStorage.getItem.bind(localStorage);
+  localStorage.getItem = name => { if (name === "moduta.workspace.v1") throw new Error("blocked legacy read"); return originalRead(name); };
+  await saveWorkspace(model("담당자 계정 발급"), { "담당자 이름": "둘째 저장" }, accountPanel);
+  assert.equal(saved().rows[accountPanel.id].length, accountPanel.rows.length + 2);
+  assert.equal(localStorage.getItem(key).includes("old-secret"), false);
+});
+test("latest: 활성 v2 또는 유일한 v1이 손상되면 덮어쓰기 거절", async () => {
+  for (const active of [key, "moduta.workspace.v1"]) {
+    localStorage.values.clear();
+    localStorage.setItem(active, "broken-json");
+    await assert.rejects(saveWorkspace(model("담당자 계정 발급"), { "담당자 이름": "거절" }, accountPanel), /저장소/);
+    assert.equal(localStorage.getItem(active), "broken-json");
+  }
+});
+test("latest: 알 수 없는/상속된 대여소 키는 정상 합계, 등록 표본은 유지", () => {
+  const total = inventorySeries("전체 대여소");
+  assert.equal(total.capacity, 104);
+  for (const name of ["__proto__", "constructor", "toString", "hasOwnProperty", "unknown", ""]) assert.deepEqual(inventorySeries(name), total);
+  assert.equal(inventorySeries("성수역 2번 출구").samples[4], 24);
+  assert.equal(inventorySeries("뚝섬역 5번 출구").samples[4], 2);
 });
 
 (async () => {

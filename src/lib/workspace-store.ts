@@ -9,6 +9,8 @@ import { assertExceptionEvidence, exceptionFacts } from "./exception-evidence";
 import { canEditPaymentSettings, readSession } from "./mock-auth";
 import { storageMessage, withOperationLock } from "./mock-storage";
 import { recoverAssignedTasks, setProposalAssignmentLocked } from "./redistribution-store";
+import { findVehicle, readFleet, resolveLegacyVehicle } from "./fleet";
+import { drivers } from "@/app/(operations)/seoul/redistribution/proposals";
 
 type WorkspaceState = { rows: Record<string, Row[]>; details: Record<string, Fact[]>; outcomes: Record<string, string> };
 const empty: WorkspaceState = { rows: {}, details: {}, outcomes: {} };
@@ -59,19 +61,9 @@ function migrateDistrictFixtures(state: WorkspaceState) {
 function readState(): WorkspaceState {
   try {
     const current = localStorage.getItem(storageKey);
-    const legacy = localStorage.getItem("moduta.workspace.v1");
-    // A previous version's retained snapshot must not keep a raw PG key either.
-    if (legacy) {
-      const old = JSON.parse(legacy);
-      let removed = false;
-      for (const [id, facts] of Object.entries(old?.details ?? {}) as [string, Fact[]][]) {
-        old.details[id] = facts.filter(fact => fact.label !== "인증 키");
-        removed ||= old.details[id].length !== facts.length;
-      }
-      if (removed) localStorage.setItem("moduta.workspace.v1", JSON.stringify(old));
-    }
-    const saved = JSON.parse(current ?? localStorage.getItem("moduta.workspace.v1") ?? "null");
-    if (saved === null) return structuredClone(empty);
+    const raw = current ?? localStorage.getItem("moduta.workspace.v1");
+    if (raw === null) return structuredClone(empty);
+    const saved = JSON.parse(raw);
     if (!saved?.rows || !saved?.details || !saved?.outcomes) throw new Error("Invalid workspace data");
     const state: WorkspaceState = current ? saved : migrateDistrictFixtures(saved);
     // Remove keys saved by earlier mock versions as well as excluding new ones.
@@ -80,7 +72,28 @@ function readState(): WorkspaceState {
       state.details[id] = facts.filter(fact => fact.label !== "인증 키");
       removed ||= state.details[id].length !== facts.length;
     }
-    if (removed) localStorage.setItem(storageKey, JSON.stringify(state));
+    if (removed) {
+      localStorage.setItem(storageKey, JSON.stringify(state));
+      if (current === null) localStorage.setItem("moduta.workspace.v1", JSON.stringify(state));
+    }
+    // An inactive snapshot is best-effort cleanup, never a dependency of v2.
+    if (current !== null) {
+      try {
+        const legacy = localStorage.getItem("moduta.workspace.v1");
+        if (legacy !== null) {
+          const old = JSON.parse(legacy);
+          let cleaned = false;
+          for (const [id, facts] of Object.entries(old?.details ?? {}) as [string, Fact[]][]) {
+            old.details[id] = facts.filter(fact => fact.label !== "인증 키");
+            cleaned ||= old.details[id].length !== facts.length;
+          }
+          if (cleaned) localStorage.setItem("moduta.workspace.v1", JSON.stringify(old));
+        }
+      } catch {
+        // Discard unusable/unscrubbable inactive data if permitted, including raw keys.
+        try { localStorage.removeItem("moduta.workspace.v1"); } catch { /* v2 remains usable. */ }
+      }
+    }
     return state;
   } catch { throw new Error(storageMessage); }
 }
@@ -165,9 +178,18 @@ export async function saveWorkspace(model: DialogModel, input: Record<string, st
       const index = panel.columns.findIndex(column => columnMatches(column.text, label));
       if (index >= 0) values[label] = currentRow.cells[index].text;
     }
-    if (model.title === "작업 재배정" && currentRow?.id.startsWith("assignment-")) {
-      const [driver, vehicle] = values["기사 / 차량"].split(" · ");
-      const assignment = setProposalAssignmentLocked(currentRow.id.slice("assignment-".length), { driver, vehicle });
+    if (model.title === "작업 재배정") {
+      const selection = values["기사 / 차량"];
+      const isIdSelection = selection.startsWith("[");
+      const parts: unknown = isIdSelection ? JSON.parse(selection) : selection.split(" · ");
+      if (!Array.isArray(parts) || !parts.every(part => typeof part === "string") || !drivers.includes(parts[0])) throw new Error("기사와 등록된 차량을 선택해 주세요.");
+      const [driver, ...vehicleParts] = parts as string[];
+      const vehicles = readFleet();
+      const vehicle = isIdSelection ? findVehicle(vehicleParts[0], vehicles) : resolveLegacyVehicle(vehicleParts.join(" · "), vehicles);
+      if (!vehicle) throw new Error("등록된 차량을 선택해 주세요.");
+      const selectedAssignment = { driver, vehicle: vehicle.name, vehicleId: vehicle.id };
+      const assignment = currentRow?.id.startsWith("assignment-")
+        ? setProposalAssignmentLocked(currentRow.id.slice("assignment-".length), selectedAssignment) : selectedAssignment;
       values["기사 / 차량"] = `${assignment.driver} · ${assignment.vehicle}`;
     }
     const facts = Object.entries(values).map(([label, value]) => ({ label, value }));

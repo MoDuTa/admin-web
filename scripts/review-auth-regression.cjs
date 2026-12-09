@@ -208,6 +208,56 @@ test("session and pending storage errors are explicit to consumers", async () =>
   assert.throws(auth.readPendingAccount, storageError(auth, /변경 상태를 조회하지/));
 });
 
+test("latest: first password write failure retains pending, with no saved-password guidance", async () => {
+  const { auth, local } = tab();
+  await auth.login("sd.admin", "Temp!2026");
+  local.writesBlocked = true;
+  await assert.rejects(auth.finishFirstPassword("Retry!2026"), storageError(auth, /새 비밀번호를 저장하지/));
+  local.writesBlocked = false;
+  assert.equal(local.getItem("moduta.mock.password.sd.admin"), null);
+  assert.equal(auth.readPendingAccount().id, "sd.admin");
+  assert.equal(await auth.finishFirstPassword("Retry!2026"), "/seoul");
+});
+
+test("latest: first password saved but pending removal/session activation fails, new password works", async () => {
+  for (const method of ["removeItem", "setItem"]) {
+    const { auth, local, session } = tab();
+    await auth.login("sd.admin", "Temp!2026");
+    const original = session[method];
+    session[method] = () => { throw new Error("session failure"); };
+    await assert.rejects(auth.finishFirstPassword("Saved!2026"), error => error instanceof auth.MockPasswordSavedError
+      && /새 비밀번호는 저장되었지만 로그인 세션 활성화/.test(error.message) && /새 비밀번호로 로그인/.test(error.message));
+    assert.ok(local.getItem("moduta.mock.password.sd.admin"));
+    session[method] = original;
+    assert.equal(auth.readPendingAccount(), null);
+    assert.equal(await auth.login("sd.admin", "Saved!2026"), "/seoul");
+  }
+});
+
+test("latest: reset password saved/token consumed but signOut fails, new password works", async () => {
+  const { auth, session } = tab();
+  await auth.login("sd.operator", "1234");
+  auth.requestReset("sd.operator@moduta.example");
+  const mail = auth.readLatestMail();
+  session.writesBlocked = true;
+  await assert.rejects(auth.finishReset(mail.token, "Saved!2026"), error => error instanceof auth.MockPasswordSavedError
+    && /새 비밀번호는 저장되었지만.*로그아웃/.test(error.message) && /새 비밀번호로 로그인/.test(error.message));
+  assert.equal(auth.readMail(mail.token), null);
+  session.writesBlocked = false;
+  assert.equal(await auth.login("sd.operator", "Saved!2026"), "/seoul");
+});
+
+test("latest: reset token cleanup failure after password write also reports saved password", async () => {
+  const { auth, local } = tab();
+  auth.requestReset("sd.operator@moduta.example");
+  const mail = auth.readLatestMail();
+  const original = local.removeItem;
+  local.removeItem = () => { throw new Error("cleanup failure"); };
+  await assert.rejects(auth.finishReset(mail.token, "Saved!2026"), error => error instanceof auth.MockPasswordSavedError);
+  local.removeItem = original;
+  assert.equal(await auth.login("sd.operator", "Saved!2026"), "/seoul");
+});
+
 test("PG metadata permits local representative only", () => {
   const { auth } = tab();
   for (const account of auth.accounts) assert.equal(auth.canEditPaymentSettings(account), account.id === "sd.admin");

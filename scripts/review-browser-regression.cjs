@@ -156,6 +156,8 @@ async function main() {
     await page.waitForURL(/\/platform\/health/);
     assert.equal(await opener.getAttribute("aria-expanded"), "false");
   });
+
+  await require("./review-browser-latest.cjs")({ test, assert, login });
 }
 
 main().catch(async error => {

@@ -51,7 +51,7 @@ module.exports = async function run({ test, assert, login }) {
 
   async function prepareAssignment(page, driver = '서준호', vehicle = '성동 02호') {
     await detail(page).getByLabel('기사', { exact: true }).selectOption({ label: driver });
-    await detail(page).getByLabel('차량', { exact: true }).selectOption({ label: vehicle });
+    await detail(page).getByLabel('차량', { exact: true }).selectOption({ label: `${vehicle} · 용량 ${vehicle === '성동 02호' ? 10 : 8}대` });
     await detail(page).getByRole('button', { name: '기사·차량 배정', exact: true }).click();
     const modal = dialog(page, '기사·차량 배정');
     await modal.waitFor();
@@ -74,7 +74,7 @@ module.exports = async function run({ test, assert, login }) {
     await detail(page).getByRole('button', { name: '배정 완료', exact: true }).waitFor();
     assert.equal(await detail(page).getByRole('button', { name: '배정 완료', exact: true }).isDisabled(), true);
     assert.equal(await detail(page).getByLabel('기사', { exact: true }).inputValue(), '서준호');
-    assert.equal(await detail(page).getByLabel('차량', { exact: true }).inputValue(), '성동 02호');
+    assert.equal(await detail(page).getByLabel('차량', { exact: true }).inputValue(), 'VEH-SD02');
     const routeText = await detail(page).getByRole('list', { name: '상차 및 하차 경로', exact: true }).innerText();
     assert.match(routeText, /성수역 2번 출구/);
     assert.match(routeText, /6대 상차/);
@@ -138,7 +138,8 @@ module.exports = async function run({ test, assert, login }) {
 
   async function failSeongsuTaskWrite(page) {
     const modal = await prepareAssignment(page);
-    assert.equal(await modal.getByLabel('배정 차량', { exact: true }).inputValue(), '성동 02호 · 용량 10대');
+    assert.equal(await modal.getByLabel('배정 차량', { exact: true }).inputValue(), 'VEH-SD02');
+    assert.equal(await modal.getByLabel('배정 차량', { exact: true }).locator('option:checked').innerText(), '성동 02호 · 용량 10대');
     await installWorkspaceWriteFault(page);
     await modal.getByRole('button', { name: '배정', exact: true }).click();
     const alert = modal.getByRole('alert');
@@ -235,7 +236,8 @@ module.exports = async function run({ test, assert, login }) {
     await login(page, 'sd.operator');
     await openProposals(page, 'seongsu');
     const modal = await prepareAssignment(page);
-    assert.equal(await modal.getByLabel('배정 차량', { exact: true }).inputValue(), '성동 02호 · 용량 10대');
+    assert.equal(await modal.getByLabel('배정 차량', { exact: true }).inputValue(), 'VEH-SD02');
+    assert.equal(await modal.getByLabel('배정 차량', { exact: true }).locator('option:checked').innerText(), '성동 02호 · 용량 10대');
     assert.equal(await modal.getByLabel('상차 / 하차', { exact: true }).inputValue(),
       '성수역 2번 출구 6대 → 뚝섬역 5번 출구 4대 · 서울숲 동문 2대');
     await confirmAssignment(modal);
@@ -272,13 +274,14 @@ module.exports = async function run({ test, assert, login }) {
     assert.deepEqual(majang.stops, [{ station: '용답체육공원', quantity: 7 }]);
     assert.equal(majang.quantity, 7);
     const modal = await prepareAssignment(page, '홍도윤', '성동 03호');
-    assert.equal(await modal.getByLabel('배정 차량', { exact: true }).inputValue(), '성동 03호 · 용량 8대');
+    assert.equal(await modal.getByLabel('배정 차량', { exact: true }).inputValue(), 'VEH-SD03');
+    assert.equal(await modal.getByLabel('배정 차량', { exact: true }).locator('option:checked').innerText(), '성동 03호 · 용량 8대');
     await confirmAssignment(modal);
     await waitForTask(page, 'majang');
-    assert.equal(await detail(page).getByLabel('차량', { exact: true }).inputValue(), '성동 03호');
+    assert.equal(await detail(page).getByLabel('차량', { exact: true }).inputValue(), 'VEH-SD03');
     await page.reload();
     await detail(page).getByRole('button', { name: '배정 완료', exact: true }).waitFor();
-    assert.equal(await detail(page).getByLabel('차량', { exact: true }).inputValue(), '성동 03호');
+    assert.equal(await detail(page).getByLabel('차량', { exact: true }).inputValue(), 'VEH-SD03');
     assert.match(await detail(page).innerText(), /마장역 2번 출구/);
     assert.match(await detail(page).innerText(), /용답체육공원/);
   });
