@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
-import { accounts, findAccount, readMail, requestReset } from "@/lib/mock-auth";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { accounts, findAccount, readLatestMail, readMail, requestReset } from "@/lib/mock-auth";
 import { RoleLabel, AuthLayout } from "./Brand";
 import { AuthField, Submit } from "./Controls";
 
@@ -25,22 +25,52 @@ export function Recovery({ stage, id, token }: { stage: Stage; id?: string; toke
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [mailUrl, setMailUrl] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   const account = accounts.find((a) => a.email === email.trim().toLowerCase()) ?? findAccount(id ?? null);
   const idQuery = account ? "?id=" + encodeURIComponent(account.id) : "";
   const loginUrl = "/login" + idQuery;
 
-  useEffect(() => {
-    if (stage === "sent" && token && readMail(token)) {
-      setMailUrl("/reset-password?token=" + encodeURIComponent(token));
+  const loadMail = useCallback(() => {
+    setMailUrl("");
+    setError("");
+    try {
+      const mail = readMail(token);
+      if (mail) setMailUrl("/reset-password?token=" + encodeURIComponent(mail.token));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "재설정 링크를 조회하지 못했습니다. 다시 시도해 주세요.");
     }
-  }, [stage, token]);
+  }, [token]);
+
+  useEffect(() => {
+    if (stage !== "sent") return;
+    loadMail();
+    window.addEventListener("storage", loadMail);
+    window.addEventListener("focus", loadMail);
+    return () => {
+      window.removeEventListener("storage", loadMail);
+      window.removeEventListener("focus", loadMail);
+    };
+  }, [stage, loadMail]);
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    const recipient = requestReset(email);
-    const mail = readMail();
-    const query = recipient && mail ? "?" + new URLSearchParams({ id: recipient.id, token: mail.token }) : "";
-    router.push("/forgot-password/sent" + query);
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const recipient = requestReset(email);
+      const mail = recipient ? readLatestMail() : null;
+      if (recipient && (!mail || mail.id !== recipient.id)) {
+        throw new Error("요청한 모의 메일을 확인하지 못했습니다. 재설정 링크를 다시 요청해 주세요.");
+      }
+      const query = recipient && mail ? "?" + new URLSearchParams({ id: recipient.id, token: mail.token }) : "";
+      router.push("/forgot-password/sent" + query);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "재설정 메일을 요청하지 못했습니다. 다시 시도해 주세요.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -52,12 +82,17 @@ export function Recovery({ stage, id, token }: { stage: Stage; id?: string; toke
         {stage === "request" && (
           <form onSubmit={submit}>
             <AuthField id="work-email" label="업무 이메일" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="업무 이메일을 입력해 주세요" autoComplete="email" required />
-            <Submit>재설정 링크 요청</Submit>
+            {error && <p role="alert" className="auth-error">{error}</p>}
+            <Submit disabled={busy}>재설정 링크 요청</Submit>
             <Link href={loginUrl} className="auth-back auth-underline">로그인으로 돌아가기</Link>
           </form>
         )}
         {stage === "sent" && (
           <>
+            {error && <>
+              <p role="alert" className="auth-error">{error}</p>
+              <button type="button" className="auth-back" onClick={loadMail}>다시 조회</button>
+            </>}
             <div className="auth-mail-link">
               {mailUrl ? <Link href={mailUrl}>{mailLabel}</Link> : <span>{mailLabel}</span>}
             </div>

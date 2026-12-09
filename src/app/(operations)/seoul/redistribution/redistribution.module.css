@@ -105,6 +105,8 @@
 .actions .primaryButton svg { position: absolute; left: 13px; width: 18px; height: 18px; }
 .page .edit { border-color: var(--line); background: white; color: var(--body); }
 .error { margin-top: 8px; color: #a44840; font-size: 13px; }
+.storageError { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; padding: 14px 16px; border: 1px solid #e8c6bf; border-radius: 8px; color: #924536; background: #fff6f3; font-size: 14px; }
+.storageError p { flex: 1; min-width: 200px; }
 .page .empty { padding: 24px; text-align: center; color: var(--muted); font-size: 13px; }
 
 @media (max-width: 1160px) {

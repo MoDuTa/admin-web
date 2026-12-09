@@ -1,64 +1,82 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { drivers, proposals, vehicles, type Assignment, type Proposal } from "./proposals";
+import { useCallback, useEffect, useState } from "react";
+import { recordAssignedTask } from "@/lib/workspace-store";
+import { fleet, fleetWorkspaceKey } from "@/lib/fleet";
+import {
+  assignmentStoragePrefix, assignProposal, createProposal, editProposal, proposalsStorageKey,
+  readRedistributionState, recoverAssignedTasks, redistributionEvent, type RedistributionState,
+} from "@/lib/redistribution-store";
+import { proposals, type Assignment, type Proposal } from "./proposals";
 
-const prefix = "moduta:seoul:assignment:";
-
-function getAssignment(id: string): Assignment | undefined {
-  const value = localStorage.getItem(prefix + id);
-  if (!value) return;
-  try {
-    const assignment = JSON.parse(value);
-    if (assignment && drivers.includes(assignment.driver) && vehicles.includes(assignment.vehicle)) {
-      return { driver: assignment.driver, vehicle: assignment.vehicle };
-    }
-  } catch {
-    // An outdated mock record can be replaced with a new assignment.
-  }
-}
-
-function readAssignments() {
-  const result: Record<string, Assignment> = {};
-  let allProposals: Proposal[] = proposals;
-  try {
-    const saved = JSON.parse(localStorage.getItem("moduta.proposals.v1") ?? "null");
-    if (Array.isArray(saved)) allProposals = saved;
-  } catch { allProposals = proposals; }
-  for (const proposal of allProposals) {
-    const assignment = proposal.assignment ?? getAssignment(proposal.id);
-    if (assignment) result[proposal.id] = assignment;
-  }
-  return result;
-}
+const initial: RedistributionState = {
+  proposals,
+  assignments: Object.fromEntries(proposals.flatMap(proposal => proposal.assignment ? [[proposal.id, proposal.assignment]] : [])),
+  fleet: [...fleet],
+};
+const message = (failure: unknown) => failure instanceof Error ? failure.message : "저장소를 확인한 뒤 다시 시도해 주세요.";
 
 export function useAssignments() {
-  const [assignments, setAssignments] = useState<Record<string, Assignment>>(
-    () => Object.fromEntries(proposals.flatMap(p => p.assignment ? [[p.id, p.assignment]] : [])),
-  );
+  const [state, setState] = useState(initial);
+  const [ready, setReady] = useState(false);
+  const [readError, setReadError] = useState("");
+  const [recoveryError, setRecoveryError] = useState("");
+  const [recovering, setRecovering] = useState(false);
 
-  useEffect(() => {
-    const update = () => setAssignments(readAssignments());
-    update();
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key.startsWith(prefix)) update();
-    };
-    window.addEventListener("storage", onStorage);
-    window.addEventListener("moduta-assignment", update);
-    return () => { window.removeEventListener("storage", onStorage); window.removeEventListener("moduta-assignment", update); };
+  const refresh = useCallback(() => {
+    try {
+      setState(readRedistributionState());
+      setReady(true);
+      setReadError("");
+      return true;
+    } catch (failure) {
+      setReady(false);
+      setReadError(message(failure));
+      return false;
+    }
   }, []);
 
-  async function assign(id: string, next: Assignment) {
-    function save() {
-      const existing = proposals.find(p => p.id === id)?.assignment ?? getAssignment(id);
-      if (!existing) localStorage.setItem(prefix + id, JSON.stringify(next));
-      setAssignments(previous => ({ ...previous, [id]: existing ?? next }));
-      window.dispatchEvent(new Event("moduta-assignment"));
-      return !existing;
-    }
-    // Serialise submissions for the same proposal across open mock tabs.
-    return navigator.locks ? navigator.locks.request(prefix + id, save) : save();
+  const retry = useCallback(async () => {
+    if (!refresh()) return;
+    setRecovering(true);
+    try {
+      await recoverAssignedTasks(recordAssignedTask);
+      setRecoveryError("");
+    } catch (failure) { setRecoveryError(message(failure)); }
+    finally { refresh(); setRecovering(false); }
+  }, [refresh]);
+
+  useEffect(() => {
+    void retry();
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === proposalsStorageKey || event.key === fleetWorkspaceKey || event.key.startsWith(assignmentStoragePrefix)) refresh();
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener(redistributionEvent, refresh);
+    window.addEventListener("moduta-workspace", refresh);
+    return () => { window.removeEventListener("storage", onStorage); window.removeEventListener(redistributionEvent, refresh); window.removeEventListener("moduta-workspace", refresh); };
+  }, [refresh, retry]);
+
+  async function assign(id: string, assignment: Assignment) {
+    try {
+      const saved = await assignProposal(id, assignment, recordAssignedTask);
+      setRecoveryError("");
+      return saved;
+    } catch (failure) {
+      setRecoveryError(message(failure));
+      throw failure;
+    } finally { refresh(); }
   }
 
-  return { assignments, assign };
+  async function create(input: Parameters<typeof createProposal>[0]) {
+    try { return await createProposal(input); }
+    finally { refresh(); }
+  }
+
+  async function edit(id: string, input: Parameters<typeof editProposal>[1], expected: Proposal) {
+    try { await editProposal(id, input, expected); }
+    finally { refresh(); }
+  }
+
+  return { ...state, ready, error: readError || recoveryError, recovering, retry, assign, create, edit };
 }

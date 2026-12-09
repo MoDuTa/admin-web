@@ -53,10 +53,10 @@
 .metricValue dt { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
 .metricValue dt::before { content: ""; width: 3px; height: 14px; border-radius: 2px; background: var(--metric-color); }
 .metricValue dd { display: flex; align-items: baseline; gap: 6px; margin-top: 2px; }
-.metricValue strong { font-family: Arial, sans-serif; font-weight: 600; font-size: 27px; line-height: 35px; }
+.metricValue strong { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 27px; line-height: 35px; }
 .metricValue dd span { color: #596c62; font-size: 11px; }
 .chart { position: relative; padding-left: var(--axis-space); min-width: 0; }
-.scaleTop, .scaleBottom { position: absolute; left: 4px; color: #5c6c63; font: 10px Arial, sans-serif; }
+.scaleTop, .scaleBottom { position: absolute; left: 4px; color: #5c6c63; font-size: 10px; line-height: normal; }
 .scaleTop { top: 3px; }
 .scaleBottom { bottom: 2px; }
 .plot { position: relative; min-width: 0; }
@@ -70,8 +70,8 @@
 .chartTarget { position: absolute; top: 0; bottom: 0; width: 24px; transform: translateX(-50%); background: transparent; cursor: pointer; border-radius: 4px; }
 .chartTarget:hover { background: #9d570f0b; }
 .axis { position: relative; padding-left: calc(var(--metric-width) + var(--axis-space)); padding-right: 4px; height: 29px; }
-.axis > div { display: flex; justify-content: space-between; font: 11px Arial, sans-serif; color: #596c62; }
-.selectedTime { position: absolute; top: -1px; transform: translateX(-50%); background: #fff1d8; border: 1px solid #e7cfa8; border-radius: 3px; padding: 2px 5px; font: 11px Arial, sans-serif; color: #9d570f; }
+.axis > div { display: flex; justify-content: space-between; font-size: 11px; line-height: normal; font-variant-numeric: tabular-nums; color: #596c62; }
+.selectedTime { position: absolute; top: -1px; transform: translateX(-50%); background: #fff1d8; border: 1px solid #e7cfa8; border-radius: 3px; padding: 2px 5px; font-size: 11px; line-height: normal; font-variant-numeric: tabular-nums; color: #9d570f; }
 .chartFooter { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 19px; border-top: 1px solid var(--line); min-height: 40px; color: var(--muted); font-size: 11px; }
 .eventLegend { white-space: nowrap; }
 .eventLegend::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--amber); margin-right: 8px; }

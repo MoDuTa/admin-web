@@ -79,7 +79,7 @@
 .rackGrid i { height: 16px; background: #d9e3db; border-radius: 4px; }
 .rackGrid i[data-filled=true] { background: #358a69; }
 .rack small { font-size: 10px; color: #5d7066; }
-.metricStrip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 16px 0; }
+.metricStrip { display: grid; grid-template-columns: repeat(var(--metric-columns, 5), minmax(0, 1fr)); padding: 16px 0; }
 .metricStrip > div, .metricStrip > button { padding: 0 19px; border-right: 1px solid #e0e9e3; text-align: left; }
 .metricStrip > button { cursor: pointer; }
 .metricStrip > button:hover { background: #f1f7f3; }
@@ -144,7 +144,7 @@
 .dialogNote { color: #5d7066; font-size: 14px; line-height: 22px; min-height: 45px; margin: 24px 0 18px; border-bottom: 1px solid #d9e3db; padding-bottom: 22px; }
 .dialogBody { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--dialog-inline) 16px; scroll-padding-block: 16px; }
 .dialogFields { display: grid; gap: 15px; }
-.dialogFields > label { display: grid; gap: 10px; color: #344b42; font-size: 13px; font-weight: 700; }
+.dialogField { display: grid; gap: 10px; color: #344b42; font-size: 13px; font-weight: 700; }
 .dialogFields input, .dialogFields select { height: 49px; font: inherit; font-weight: 500; color: #172d26; border: 1px solid #d9e3db; border-radius: 8px; padding: 10px 13px; background: white; font-size: 14px; width: 100%; }
 .dialogFields input::placeholder { color: #75877b; }
 .dialogFields input:read-only { background: #f8faf8; }

@@ -1,4 +1,6 @@
-export type Assignment = { driver: string; vehicle: string };
+import { fleet } from "@/lib/fleet";
+
+export type Assignment = { driver: string; vehicle: string; vehicleId?: string };
 
 export type Proposal = {
   id: string;
@@ -7,11 +9,13 @@ export type Proposal = {
   quantity: number;
   stops: { station: string; quantity: number }[];
   target: string;
+  taskType: string;
   assignment?: Assignment;
 };
 
 export const drivers = ["윤서진", "서준호", "홍도윤", "이수빈"];
-export const vehicles = ["성동 01호", "성동 02호", "성동 03호"];
+// Keep the existing seed assignments stable; live choices use readFleet().
+export const vehicles = fleet.slice(0, 3).map(vehicle => vehicle.name);
 
 const rows: [string, string, string, number, string, boolean][] = [
   ["seongsu", "성수역 2번 출구", "뚝섬역 5번 출구", 6, "09:30", false],
@@ -38,6 +42,7 @@ export const proposals: Proposal[] = rows.map(([id, origin, destination, quantit
   origin,
   quantity,
   target,
+  taskType: "대여소 재배치",
   stops: id === "seongsu"
     ? [{ station: destination, quantity: 4 }, { station: "서울숲 동문", quantity: 2 }]
     : [{ station: destination, quantity }],

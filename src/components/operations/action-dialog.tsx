@@ -1,15 +1,20 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { DialogModel } from "@/lib/admin-design";
+import { normalizeDialogValues } from "@/lib/dialog-validation";
+import { fleet, readFleet, vehicleLabel } from "@/lib/fleet";
 import styles from "./workspace.module.css";
 
 export function fieldOptions(label: string, value: string): string[] | undefined {
   if (label === "배정 기사") return ["윤서진", "서준호", "홍도윤", "이수빈"];
-  if (label === "배정 차량") return ["성동 01호 · 용량 8대", "성동 02호 · 용량 8대", "성동 03호 · 용량 10대"];
+  if (label === "배정 차량") {
+    try { return readFleet().map(vehicleLabel); }
+    catch { return fleet.map(vehicleLabel); } // Save still rejects an unreadable store.
+  }
   if (/기사.*차량/.test(label)) return ["윤서진 · 성동 01호", "서준호 · 성동 02호", "홍도윤 · 성동 03호"];
   if (/변경할 상태|변경 상태/.test(label)) return value.includes("사용") ? ["사용 중", "사용 중지"] : ["운영 중", "운영 중지"];
   if (label === "운영 상태") return ["운영 중", "승인 대기", "운영 제외"];
@@ -28,12 +33,14 @@ export function ActionDialog({ model, initialValues = {}, onClose, onConfirm }: 
   model: DialogModel; initialValues?: Record<string, string>; onClose: () => void;
   onConfirm: (values: Record<string, string>) => void | Promise<void>;
 }) {
+  const dialogId = useId();
+  const titleId = `${dialogId}-title`;
   const dialog = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(model.fields.map(field => {
     const options = fieldOptions(field.label, field.value);
     const candidate = initialValues[field.label] ?? (field.placeholder ? "" : field.value);
-    return [field.label, options ? options.includes(candidate) ? candidate : options[0] : candidate];
+    return [field.label, options ? initialValues[field.label] || (options.includes(candidate) ? candidate : options[0]) : candidate];
   })));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -87,38 +94,38 @@ export function ActionDialog({ model, initialValues = {}, onClose, onConfirm }: 
     event.preventDefault();
     if (busy) return;
     setError("");
-    const quantity = Object.entries(values).find(([label]) => /수량|용량|판매가|배정 예산|이용 기간/.test(label));
-    if (quantity && (!/\d/.test(quantity[1]) || Number(quantity[1].replace(/[^0-9.]/g, "")) <= 0)) {
-      setError("수량과 금액은 0보다 큰 값으로 입력해 주세요.");
-      return;
-    }
     setBusy(true);
-    try { await onConfirm(values); onClose(); }
+    try {
+      if (model.blockedReason) throw new Error(model.blockedReason);
+      await onConfirm(normalizeDialogValues(values)); onClose();
+    }
     catch (failure) { setError(failure instanceof Error ? failure.message : "저장하지 못했습니다. 다시 시도해 주세요."); }
     finally { setBusy(false); }
   }
 
-  return <dialog ref={dialog} className={styles.dialog} aria-labelledby="action-dialog-title" onCancel={event => { event.preventDefault(); if (!busy) onClose(); }} onClick={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+  return <dialog ref={dialog} className={styles.dialog} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }} onClick={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
     <form onSubmit={submit}>
-      <header><h2 id="action-dialog-title">{model.title}</h2><Button variant="ghost" size="icon" type="button" aria-label="닫기" onClick={onClose} disabled={busy}><X size={19}/></Button></header>
+      <header><h2 id={titleId}>{model.title}</h2><Button variant="ghost" size="icon" type="button" aria-label="닫기" onClick={onClose} disabled={busy}><X size={19}/></Button></header>
       <div ref={content} className={styles.dialogBody}>
         <p className={styles.dialogNote}>{model.note}</p>
         <div className={styles.dialogFields}>
         {model.fields.map((field, index) => {
-          const options = fieldOptions(field.label, field.value);
-          const fieldId = `dialog-field-${index}`;
-          const readOnly = /상차 \/ 하차|검증 결과|최근 수집|초기 상태|가맹점 식별|인증 키 검증|결제 요청 응답/.test(field.label);
-          return <label key={field.label} htmlFor={fieldId}><span>{field.label}</span>
+          const choices = fieldOptions(field.label, field.value);
+          const options = choices && [...new Set([...(initialValues[field.label] ? [initialValues[field.label]] : []), ...(values[field.label] ? [values[field.label]] : []), ...choices])];
+          const fieldId = `${dialogId}-field-${index}`;
+          const readOnly = /상차 \/ 하차|검증 결과|최근 수집|초기 상태|가맹점 식별|인증 키 검증|결제 요청 응답|선택 계정|대상 계정|재발급 대상|작업 번호/.test(field.label);
+          return <div key={field.label} className={styles.dialogField}>
+            <label htmlFor={fieldId}>{field.label}</label>
             {options ? <select id={fieldId} value={values[field.label]} onChange={event => setValues(previous => ({ ...previous, [field.label]: event.target.value }))}>{options.map(option => <option key={option}>{option}</option>)}</select>
               : field.label === "제출 파일" ? <Input id={fieldId} type="file" accept=".csv" required onChange={event => setValues(previous => ({ ...previous, [field.label]: event.target.files?.[0]?.name ?? "" }))}/>
               : <Input id={fieldId} type={field.label === "시행일" ? "date" : field.label === "인증 키" ? "password" : "text"} required={!readOnly} readOnly={readOnly} placeholder={field.placeholder ? field.value : undefined} value={values[field.label]} onChange={event => setValues(previous => ({ ...previous, [field.label]: event.target.value }))}/>}
-          </label>;
+          </div>;
         })}
         {model.facts.length > 0 && <dl className={styles.facts}>{model.facts.map(fact => <div key={fact.label}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>)}</dl>}
-        {error && <p role="alert" className={styles.error}>{error}</p>}
+        {(error || model.blockedReason) && <p role="alert" className={styles.error}>{error || model.blockedReason}</p>}
         </div>
       </div>
-      <footer><Button type="button" variant="outline" onClick={onClose} disabled={busy}>닫기</Button><Button className={styles.primary} type="submit" disabled={busy}>{busy ? "저장 중…" : model.confirm}</Button></footer>
+      <footer><Button type="button" variant="outline" onClick={onClose} disabled={busy}>닫기</Button><Button className={styles.primary} type="submit" disabled={busy || Boolean(model.blockedReason)}>{busy ? "저장 중…" : model.confirm}</Button></footer>
     </form>
   </dialog>;
 }

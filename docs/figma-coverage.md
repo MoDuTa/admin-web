@@ -43,7 +43,7 @@
 | 인증 | [290:10667](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=290-10667) | 행안부 계정 로그인 | /login?id=central.ops |
 | 인증 | [290:10710](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=290-10710) | 최초 비밀번호 변경 | /first-password (임시 계정 로그인 후) |
 | 인증 | [290:10723](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=290-10723) | 비밀번호 재설정 링크 요청 | /forgot-password?id=central.ops |
-| 인증 | [290:10736](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=290-10736) | 재설정 메일 발송 안내 | /forgot-password/sent?id=central.ops (요청 후) |
+| 인증 | [290:10736](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=290-10736) | 재설정 메일 발송 안내 | /forgot-password/sent?id=central.ops&token=… (실제 목업 요청 후 발급된 토큰 필요) |
 | 인증 | [290:10747](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=290-10747) | 비밀번호 재설정 · 새 비밀번호 입력 | /reset-password?token=… (모의 메일 링크) |
 | 인증 | [290:10758](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=290-10758) | 비밀번호 재설정 · 저장 완료 | /reset-password/complete?id=central.ops |
 
@@ -107,7 +107,7 @@
 | 인증 | [290:15128](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=290-15128) | 지자체 계정 로그인 | /login?id=sd.admin |
 | 인증 | [290:15171](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=290-15171) | 최초 비밀번호 변경 | /first-password (임시 계정 로그인 후) |
 | 인증 | [290:15184](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=290-15184) | 비밀번호 재설정 링크 요청 | /forgot-password?id=sd.admin |
-| 인증 | [290:15197](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=290-15197) | 재설정 메일 발송 안내 | /forgot-password/sent?id=sd.admin (요청 후) |
+| 인증 | [290:15197](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=290-15197) | 재설정 메일 발송 안내 | /forgot-password/sent?id=sd.admin&token=… (실제 목업 요청 후 발급된 토큰 필요) |
 | 인증 | [290:15208](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=290-15208) | 비밀번호 재설정 · 새 비밀번호 입력 | /reset-password?token=… (모의 메일 링크) |
 | 인증 | [290:15219](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=290-15219) | 비밀번호 재설정 · 저장 완료 | /reset-password/complete?id=sd.admin |
 
@@ -136,7 +136,7 @@
 | 인증 | [308:9037](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=308-9037) | 플랫폼 운영진 계정 로그인 | /login?id=platform.ops |
 | 인증 | [308:9080](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=308-9080) | 최초 비밀번호 변경 | /first-password (임시 계정 로그인 후) |
 | 인증 | [308:9093](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=308-9093) | 비밀번호 재설정 링크 요청 | /forgot-password?id=platform.ops |
-| 인증 | [308:9106](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=308-9106) | 재설정 메일 발송 안내 | /forgot-password/sent?id=platform.ops (요청 후) |
+| 인증 | [308:9106](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=308-9106) | 재설정 메일 발송 안내 | /forgot-password/sent?id=platform.ops&token=… (실제 목업 요청 후 발급된 토큰 필요) |
 | 인증 | [308:9117](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=308-9117) | 비밀번호 재설정 · 새 비밀번호 입력 | /reset-password?token=… (모의 메일 링크) |
 | 인증 | [308:9128](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=308-9128) | 비밀번호 재설정 · 저장 완료 | /reset-password/complete?id=platform.ops |
 

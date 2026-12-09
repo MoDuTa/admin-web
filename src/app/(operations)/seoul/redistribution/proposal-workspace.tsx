@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Route, ScanLine, Search, Truck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -9,9 +9,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ActionDialog } from "@/components/operations/action-dialog";
 import { OperationTabs } from "@/components/operations/operation-tabs";
 import { dialogFor, type DialogModel } from "@/lib/admin-design";
-import { recordAssignedTask } from "@/lib/workspace-store";
+import { findVehicle, vehicleLabel, type Vehicle } from "@/lib/fleet";
+import { proposalPage } from "@/lib/redistribution-store";
 import { useAssignments } from "./assignments";
-import { drivers, proposals, vehicles, type Assignment, type Proposal } from "./proposals";
+import { drivers, proposals, type Assignment, type Proposal } from "./proposals";
 import styles from "./redistribution.module.css";
 
 const pageSize = 5;
@@ -42,15 +43,18 @@ function SelectField({ label, value, options, placeholder, disabled, onChange }:
   );
 }
 
-function ProposalDetails({ proposal, assignment, onAssign, onEdit }: {
+function ProposalDetails({ proposal, assignment, vehicles, disabled, onAssign, onEdit }: {
   proposal: Proposal;
   assignment?: Assignment;
-  onAssign: (selection: Assignment) => Promise<void>;
-  onEdit: (values: Record<string, string>) => void;
+  vehicles: Vehicle[];
+  disabled: boolean;
+  onAssign: (proposalId: string, selection: Assignment) => Promise<void>;
+  onEdit: (values: Record<string, string>, expected: Proposal) => Promise<void>;
 }) {
   const [driver, setDriver] = useState("");
   const [vehicle, setVehicle] = useState("");
   const [modal, setModal] = useState<DialogModel | null>(null);
+  const [editingProposal, setEditingProposal] = useState<Proposal | null>(null);
 
   return (
     <Card className={styles.detail} aria-labelledby="proposal-detail-title">
@@ -71,25 +75,34 @@ function ProposalDetails({ proposal, assignment, onAssign, onEdit }: {
           </div>
         </li>
       </ol>
-      <div className={styles.quantity}><span>완료 목표</span><strong>{proposal.target} · 중복 배정 없음</strong></div>
+      <div className={styles.quantity}><span>{proposal.taskType} · 완료 목표</span><strong>{proposal.target} · 중복 배정 없음</strong></div>
       <div className={styles.assignmentForm}>
         <div className={styles.fieldPair}>
-          <label>기사<SelectField label="기사" value={assignment?.driver ?? driver} options={drivers} placeholder="기사 선택" disabled={Boolean(assignment)} onChange={setDriver} /></label>
-          <label>차량<SelectField label="차량" value={assignment?.vehicle ?? vehicle} options={vehicles} placeholder="차량 선택" disabled={Boolean(assignment)} onChange={setVehicle} /></label>
+          <label>기사<SelectField label="기사" value={assignment?.driver ?? driver} options={drivers} placeholder="기사 선택" disabled={disabled || Boolean(assignment)} onChange={setDriver} /></label>
+          <label>차량<SelectField label="차량" value={assignment?.vehicle ?? vehicle} options={vehicles.map(vehicle => vehicle.name)} placeholder="차량 선택" disabled={disabled || Boolean(assignment)} onChange={setVehicle} /></label>
         </div>
         <div className={styles.actions}>
-          <Button type="button" className={styles.edit} variant="outline" disabled={Boolean(assignment)} onClick={() => setModal(dialogFor("제안 수정") ?? null)}>제안 수정</Button>
-          <Button type="button" className={styles.primaryButton} disabled={Boolean(assignment)} onClick={() => setModal(dialogFor("기사·차량 배정") ?? null)}>
+          <Button type="button" className={styles.edit} variant="outline" disabled={disabled || Boolean(assignment)} onClick={() => {
+            const model = dialogFor("제안 수정");
+            setEditingProposal(structuredClone(proposal));
+            if (model) setModal({ ...model, fields: model.fields.map(field => ({ ...field,
+              value: field.label === "출발 대여소" ? proposal.origin : field.label === "도착 대여소" ? proposal.stops[0].station : field.value,
+            })) });
+          }}>제안 수정</Button>
+          <Button type="button" className={styles.primaryButton} disabled={disabled || Boolean(assignment)} onClick={() => setModal(dialogFor("기사·차량 배정") ?? null)}>
             <Truck aria-hidden />{assignment ? assigned : "기사·차량 배정"}
           </Button>
         </div>
       </div>
-      {modal && <ActionDialog model={modal} initialValues={modal.title === "제안 수정" ? { "출발 대여소": proposal.origin, "도착 대여소": proposal.stops[0].station, "이동 수량": String(proposal.quantity) } : { "배정 기사": driver || drivers[0], "배정 차량": `${vehicle || vehicles[0]} · 용량 8대`, "상차 / 하차": `${proposal.origin} ${proposal.quantity}대 → ${proposal.stops.map(stop => `${stop.station} ${stop.quantity}대`).join(" · ")}` }} onClose={() => setModal(null)} onConfirm={async values => {
-        if (modal.title === "제안 수정") onEdit(values);
+      {modal && <ActionDialog model={modal} initialValues={modal.title === "제안 수정" ? { "출발 대여소": proposal.origin, "도착 대여소": proposal.stops[0].station, "이동 수량": String(proposal.quantity) } : { "배정 기사": driver || drivers[0], "배정 차량": vehicleLabel(findVehicle(vehicle, vehicles) ?? vehicles[0]), "상차 / 하차": `${proposal.origin} ${proposal.quantity}대 → ${proposal.stops.map(stop => `${stop.station} ${stop.quantity}대`).join(" · ")}` }} onClose={() => setModal(null)} onConfirm={async values => {
+        if (modal.title === "제안 수정") {
+          if (!editingProposal) throw new Error("수정할 제안을 다시 선택해 주세요.");
+          await onEdit(values, editingProposal);
+        }
         else {
-          const capacity = parseInt(values["배정 차량"].match(/용량 (\d+)/)?.[1] ?? "8");
-          if (proposal.quantity > capacity) throw new Error(`선택한 차량에는 최대 ${capacity}대를 실을 수 있습니다.`);
-          await onAssign({ driver: values["배정 기사"], vehicle: values["배정 차량"].split(" · ")[0] });
+          const selectedVehicle = findVehicle(values["배정 차량"], vehicles);
+          if (!selectedVehicle) throw new Error("등록된 차량을 선택해 주세요.");
+          await onAssign(proposal.id, { driver: values["배정 기사"], vehicle: selectedVehicle.name, vehicleId: selectedVehicle.id });
         }
       }}/>}
     </Card>
@@ -97,29 +110,35 @@ function ProposalDetails({ proposal, assignment, onAssign, onEdit }: {
 }
 
 export function ProposalWorkspace({ initialProposal }: { initialProposal?: string }) {
-  const [proposalList, setProposalList] = useState(proposals);
+  const { proposals: proposalList, assignments, fleet, ready, error, recovering, retry, assign, create, edit } = useAssignments();
   const [createOpen, setCreateOpen] = useState(false);
-  useEffect(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem("moduta.proposals.v1") ?? "null");
-      if (Array.isArray(saved) && saved.every(item => item.id && item.origin && Array.isArray(item.stops))) setProposalList(saved);
-    } catch { return; }
-  }, []);
-  const { assignments, assign } = useAssignments();
   const [selectedId, setSelectedId] = useState(initialProposal ?? proposals[0].id);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState(allStatuses);
-  const [page, setPage] = useState(Math.max(0, Math.floor(proposals.findIndex(p => p.id === initialProposal) / pageSize)));
-  const searched = proposalList.filter(proposal =>
+  const [page, setPage] = useState(0);
+  const openedProposal = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!ready || !initialProposal || openedProposal.current === initialProposal) return;
+    openedProposal.current = initialProposal;
+    setSelectedId(initialProposal);
+    setPage(proposalPage(proposalList, initialProposal, pageSize));
+    setQuery("");
+    setFilter(allStatuses);
+  }, [initialProposal, proposalList, ready]);
+  const searched = useMemo(() => proposalList.filter(proposal =>
     [proposal.origin, ...proposal.stops.map(stop => stop.station)].some(station => station.includes(query.trim())),
-  );
-  const filtered = searched.filter(proposal =>
+  ), [proposalList, query]);
+  const filtered = useMemo(() => searched.filter(proposal =>
     filter === allStatuses || filter === (assignments[proposal.id] ? assigned : pending),
-  );
+  ), [searched, filter, assignments]);
+  useEffect(() => {
+    const index = filtered.findIndex(proposal => proposal.id === selectedId);
+    if (index >= 0) setPage(Math.floor(index / pageSize));
+  }, [filtered, selectedId]);
   const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
   const start = currentPage * pageSize;
   const visible = filtered.slice(start, start + pageSize);
-  const selected = visible.find(proposal => proposal.id === selectedId) ?? visible[0];
+  const selected = filtered.find(proposal => proposal.id === selectedId) ?? visible[0];
   const stats = [
     { title: "배정 대기 제안", value: proposalList.filter(proposal => !assignments[proposal.id]).length, icon: Route },
     { title: "진행 중 작업", value: 12, icon: Truck },
@@ -134,41 +153,39 @@ export function ProposalWorkspace({ initialProposal }: { initialProposal?: strin
     window.history.replaceState(window.history.state, "", url);
   }
 
-  async function submitAssignment(selection: Assignment) {
-    if (!selected) return;
-    if (await assign(selected.id, selection)) recordAssignedTask(selected, selection);
+  function changePage(nextPage: number) {
+    setPage(nextPage);
+    setSelectedId(filtered[nextPage * pageSize]?.id ?? "");
+  }
+
+  async function submitAssignment(proposalId: string, selection: Assignment) {
+    await assign(proposalId, selection);
     if (filter === pending) {
-      setPage(Math.floor(searched.findIndex(proposal => proposal.id === selected.id) / pageSize));
+      setPage(proposalPage(searched, proposalId, pageSize));
       setFilter(allStatuses);
     }
-    select(selected.id);
+    select(proposalId);
   }
 
-  function editProposal(values: Record<string, string>) {
-    if (!selected) return;
-    const quantity = parseInt(values["이동 수량"]);
-    if (selected.stops.length > 1 && quantity < 2) throw new Error("두 하차지에는 각각 1대 이상 배정해야 합니다.");
-    const next = proposalList.map(proposal => proposal.id !== selected.id ? proposal : { ...proposal, origin: values["출발 대여소"], quantity, stops: proposal.stops.length > 1 ? [{ station: values["도착 대여소"], quantity: quantity - Math.min(2, quantity - 1) }, { ...proposal.stops[1], quantity: Math.min(2, quantity - 1) }] : [{ station: values["도착 대여소"], quantity }] });
-    localStorage.setItem("moduta.proposals.v1", JSON.stringify(next));
-    setProposalList(next);
+  async function editProposal(values: Record<string, string>, expected: Proposal) {
+    await edit(expected.id, { origin: values["출발 대여소"], destination: values["도착 대여소"], quantity: values["이동 수량"] }, expected);
   }
 
-  function createProposal(values: Record<string, string>) {
+  async function createProposal(values: Record<string, string>) {
     const [origin, destination] = values["출발 / 도착"].split(/→|\//).map(value => value.trim());
     if (!origin || !destination) throw new Error("출발 / 도착 대여소를 모두 입력해 주세요.");
-    const newProposal: Proposal = { id: crypto.randomUUID(), reference: `WK-${Date.now()}`, origin, quantity: parseInt(values["작업 수량"]), stops: [{ station: destination, quantity: parseInt(values["작업 수량"]) }], target: "10:00" };
-    const next = [newProposal, ...proposalList];
-    localStorage.setItem("moduta.proposals.v1", JSON.stringify(next));
-    setProposalList(next); setSelectedId(newProposal.id); setPage(0); setQuery(""); setFilter(allStatuses);
+    const newProposal = await create({ origin, destination, quantity: values["작업 수량"], taskType: values["작업 유형"] });
+    setSelectedId(newProposal.id); setPage(0); setQuery(""); setFilter(allStatuses);
   }
 
   return (
     <div className={styles.page}>
       <div className={styles.heading}>
         <div><h1>재배치 제안</h1><p>부족 예상 시각, 다중 하차지와 중복 배정을 확인하고 기사·차량을 선택합니다.</p></div>
-        <Button className={styles.primaryButton} onClick={() => setCreateOpen(true)}>작업 직접 생성</Button>
+        <Button className={styles.primaryButton} disabled={!ready} onClick={() => setCreateOpen(true)}>작업 직접 생성</Button>
       </div>
       <OperationTabs className={styles.tabs}/>
+      {error && <div className={styles.storageError} role="alert"><p>{error}</p><Button variant="outline" disabled={recovering} onClick={() => void retry()}>{recovering ? "다시 조회 중…" : "다시 시도"}</Button></div>}
       <div className={styles.stats}>
         {stats.map(({ title, value, icon: Icon }) => (
           <Card key={title} className={styles.stat}>
@@ -202,13 +219,13 @@ export function ProposalWorkspace({ initialProposal }: { initialProposal?: strin
           <div className={styles.pager}>
             <span>{filtered.length ? `전체 ${filtered.length}건 중 ${start + 1}–${start + visible.length}건` : "전체 0건"}</span>
             <div>
-              <button aria-label="이전 페이지" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}><ChevronLeft size={14} /></button>
+              <button aria-label="이전 페이지" disabled={currentPage === 0} onClick={() => changePage(currentPage - 1)}><ChevronLeft size={14} /></button>
               <strong>{currentPage + 1}</strong>
-              <button aria-label="다음 페이지" disabled={start + pageSize >= filtered.length} onClick={() => setPage(currentPage + 1)}><ChevronRight size={14} /></button>
+              <button aria-label="다음 페이지" disabled={start + pageSize >= filtered.length} onClick={() => changePage(currentPage + 1)}><ChevronRight size={14} /></button>
             </div>
           </div>
         </Card>
-        {selected ? <ProposalDetails key={selected.id} proposal={selected} assignment={assignments[selected.id]} onAssign={submitAssignment} onEdit={editProposal} /> :
+        {selected ? <ProposalDetails key={selected.id} proposal={selected} assignment={assignments[selected.id]} vehicles={fleet} disabled={!ready} onAssign={submitAssignment} onEdit={editProposal} /> :
           <Card className={styles.detail}><h2>제안 상세</h2><p className={styles.empty}>선택할 제안이 없습니다.</p></Card>}
       </div>
       {createOpen && <ActionDialog model={dialogFor("작업 직접 생성")!} onClose={() => setCreateOpen(false)} onConfirm={createProposal}/>}

@@ -103,7 +103,7 @@ export default function AccessLayout({
         <footer className="border-t bg-white py-4 mt-auto">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-400">
             <p>© 2026 공공기관 통합 출입 관리 시스템. All rights reserved.</p>
-            <p className="font-mono">admin-web v0.1.0</p>
+            <p className="tabular-nums">admin-web v0.1.0</p>
           </div>
         </footer>
       </div>

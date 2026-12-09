@@ -1,5 +1,6 @@
 import fixtures from "./admin-fixtures.json";
 import type { MockRole } from "./mock-auth";
+import { fleet } from "./fleet";
 
 export type Cell = { text: string; tone?: string };
 export type Row = { id: string; cells: Cell[] };
@@ -20,10 +21,19 @@ export type ScreenModel = {
 };
 export type DialogModel = {
   id: string; title: string; role: string; note: string; confirm: string;
+  blockedReason?: string;
   fields: { label: string; value: string; placeholder: boolean }[]; facts: Fact[];
 };
 
 export const screens = fixtures.screens as ScreenModel[];
+// Vehicle list and assignment use the same canonical capacity fixtures.
+for (const screen of screens) for (const panel of screen.panels) {
+  if (panel.id !== "290:13674") continue;
+  panel.rows = panel.rows?.map(row => {
+    const vehicle = fleet.find(vehicle => vehicle.name === row.cells[0].text);
+    return vehicle ? { ...row, cells: row.cells.map((cell, index) => index === 2 ? { ...cell, text: `${vehicle.capacity}대` } : cell) } : row;
+  });
+}
 export const dialogs = fixtures.dialogs as DialogModel[];
 
 export const screenRoutes: Record<string, string> = {
