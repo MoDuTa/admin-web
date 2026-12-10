@@ -173,7 +173,7 @@ export default function DashboardPage() {
               <TableBody>
                 {recentVisits.map((visit) => (
                   <TableRow key={visit.id} className="text-xs">
-                    <TableCell className="font-mono text-slate-500">{visit.id}</TableCell>
+                    <TableCell className="tabular-nums text-slate-500">{visit.id}</TableCell>
                     <TableCell className="font-medium text-slate-900">{visit.visitor}</TableCell>
                     <TableCell className="text-slate-600">{visit.company}</TableCell>
                     <TableCell className="text-slate-600">{visit.place}</TableCell>
