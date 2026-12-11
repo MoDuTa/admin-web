@@ -1,0 +1,31 @@
+.shell { min-height: 100dvh; color: #203b32; background: #F4F6F3; }
+.header { min-height: 65px; padding: 0 40px; display: flex; align-items: center; gap: 30px; background: #fff; border-bottom: 1px solid #D8E2DB; }
+.brand { display: flex; align-items: center; flex-shrink: 0; text-decoration: none; gap: 18px; }
+.brand img { width: 128px; height: 30px; object-fit: contain; }
+.brand span { padding-left: 18px; border-left: 1px solid #D8E2DB; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.desktopNav { display: flex; align-self: stretch; gap: 24px; flex: 1; }
+.desktopNav a { display: flex; align-items: center; justify-content: center; position: relative; font-size: 14px; white-space: nowrap; color: #4b6158; text-decoration: none; padding: 0 5px; }
+.desktopNav a[aria-current="page"] { color: #075C4D; font-weight: 700; }
+.desktopNav a[aria-current="page"]::after { position: absolute; content: ""; bottom: 0; height: 3px; background: #075C4D; left: 0; right: 0; border-radius: 3px 3px 0 0; }
+.account { display: flex; gap: 22px; align-items: center; white-space: nowrap; font-size: 12px; }
+.account strong { font-weight: 600; padding-left: 22px; border-left: 1px solid #e2e8e4; }
+.demo { color: #60746b; }
+.demo::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #799f8d; margin-right: 7px; }
+.logout { border: 1px solid #D8E2DB; border-radius: 6px; background: transparent; padding: 8px 23px; display: inline-flex; gap: 8px; align-items: center; font-size: 12px; cursor: pointer; color: #344f46; }
+.logout:hover { background: #edf3ee; }
+.content { padding: 0 40px 34px; max-width: 1680px; margin: 0 auto; min-width: 0; }
+.menuButton { display: none; border: 1px solid #D8E2DB; padding: 8px; border-radius: 6px; background: white; }
+.scrim { position: fixed; inset: 0; background: #102c2366; z-index: 50; }
+.drawer { position: fixed; inset: 0 0 0 auto; z-index: 51; width: min(340px, 94vw); padding: 20px; background: white; overflow-y: auto; box-shadow: -8px 0 32px #102c231a; }
+.drawerHead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; gap: 12px; }
+.drawerHead .brand span { display: none; }
+.drawerHead button { padding: 8px; background: transparent; border: 0; }
+.drawer nav { display: grid; }
+.drawer nav a { padding: 15px 12px; border-radius: 6px; color: #344f46; text-decoration: none; }
+.drawer nav a[aria-current="page"] { background: #E6EFEA; color: #075C4D; font-weight: 700; }
+.drawer p { font-size: 12px; margin: 24px 0 14px; padding-top: 20px; border-top: 1px solid #D8E2DB; }
+.shell a:focus-visible, .shell button:focus-visible { outline: 2px solid #075C4D; outline-offset: 3px; }
+@media (max-width: 1390px) { .header { gap: 22px; padding-inline: 28px; } .desktopNav { gap: 13px; } .account { gap: 15px; } .account strong { display: none; } .content { padding-inline: 28px; } }
+@media (max-width: 1100px) { .header { gap: 16px; } .brand { gap: 12px; } .brand span { padding-left: 12px; font-size: 12px; } .desktopNav { gap: 10px; } .desktopNav a { font-size: 12px; } .account .demo { display: none; } .logout { padding-inline: 12px; } }
+@media (max-width: 900px) { .header { padding: 16px 20px; justify-content: space-between; } .desktopNav, .account { display: none; } .menuButton { display: flex; } .content { padding: 0 18px 28px; } }
+@media (max-width: 420px) { .brand { gap: 10px; } .brand img { width: 108px; height: auto; } .brand span { font-size: 11px; padding-left: 10px; } }

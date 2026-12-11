@@ -128,7 +128,7 @@ export function OperationsShell({ children }: { children: React.ReactNode }) {
   const roleName = { national: "행안부 관리자", local: "지자체 관리자", platform: "플랫폼 운영진" }[account.role];
   const organization = platform ? "모두타 운영센터" : account.organization;
   const home = accountHome(account);
-  const menus = navigation?.menus ?? [];
+  const menus = (navigation?.menus ?? []).map(menu => platform ? { ...menu, label: menu.label === "운영 대시보드" ? "운영 개요" : menu.label === "트래픽 분석" ? "트래픽" : menu.label } : menu);
   const active = menus.find(menu => menu.active)?.label ?? screen?.name;
 
   return (
@@ -139,14 +139,13 @@ export function OperationsShell({ children }: { children: React.ReactNode }) {
           <span className={styles.wordmark}><Image src="/brand/moduta-transparent.svg" alt="모두타" width={589} height={137} priority unoptimized /></span>
         </Link>
         <button className={styles.closeMenu} onClick={() => setMenuOpen(false)} aria-label="메뉴 닫기"><X size={18}/></button>
-        <div className={styles.scope}>{!national ? <span>{platform ? "서비스 모니터링" : "지자체 관리"}</span> : <><strong>{account.organization}</strong><span>관리자 웹</span></>}</div>
+        <div className={styles.scope}>{platform ? <><strong>플랫폼 운영센터</strong><span>관리자 웹</span></> : !national ? <span>지자체 관리</span> : <><strong>{account.organization}</strong><span>관리자 웹</span></>}</div>
         <nav className={styles.nav} aria-label="주 내비게이션">
-          {menus.map((menu, index) => {
+          {menus.map(menu => {
             const Icon = icons[menu.label as keyof typeof icons];
             return <div key={menu.label}>
-              {platform && index === 4 && <p className={styles.navGroup}>장애 대응</p>}
               <Link href={menu.href} onClick={() => setMenuOpen(false)} aria-current={menu.active ? "page" : undefined}>
-                {Icon && <Icon size={platform ? 16 : 19} strokeWidth={1.7}/>}<span>{menu.label}</span>
+                {!platform && Icon && <Icon size={19} strokeWidth={1.7}/>}<span>{menu.label}</span>
               </Link>
             </div>;
           })}
@@ -160,7 +159,10 @@ export function OperationsShell({ children }: { children: React.ReactNode }) {
       <div ref={workspace} className={styles.workspace}>
         <header className={styles.header}>
           <button ref={menuButton} className={styles.openMenu} onClick={() => setMenuOpen(true)} aria-label="메뉴 열기" aria-expanded={menuOpen} aria-controls="operations-menu" aria-haspopup="dialog"><Menu size={18}/></button>
-          {grouped || national ? <>
+          {platform ? <>
+            <Link className={styles.crumb} href={home}>플랫폼 운영센터</Link><ChevronRight size={12}/><strong>{active}</strong>
+            <span className={styles.asOf}>시연 데이터</span>
+          </> : grouped || national ? <>
             <Link className={styles.homeLink} href={home} aria-label="운영 홈으로"><PanelLeft size={18}/></Link>
             <Link href={home}>{national ? account.organization : "관리자 웹"}</Link><ChevronRight size={12}/><strong>{active}</strong>
             <span className={styles.organization}><Landmark size={20}/>{account.organization}</span>
