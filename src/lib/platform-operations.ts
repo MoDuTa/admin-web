@@ -29,7 +29,24 @@ const hourlyTraffic = [
   ["수요 예측", "6,900건", "1.9", "91 ms", "9건", "0.13%", "해당 없음"],
 ];
 const requestSamples = { all: [34, 33, 36, 38, 41, 45, 40, 43, 54, 61, 49, 41, 34, 32, 31], payment: [4, 5, 4, 6, 8, 7, 5, 9, 10, 8, 6, 5, 6, 7, 6] };
-const responseSamples = [122, 130, 143, 139, 147, 160, 181, 175, 218, 286, 251, 232, 219, 188, 176];
+const responseSamples = {
+  "15": {
+    "인증·계정": [118, 124, 128, 126, 132, 138, 142, 136, 149, 158, 151, 145, 139, 134, 129, 125],
+    "대여·반납": [154, 158, 161, 164, 170, 178, 194, 202, 211, 224, 238, 241, 226, 208, 192, 184],
+    "결제": [122, 130, 143, 139, 147, 160, 181, 175, 218, 286, 251, 232, 219, 188, 176, 168],
+    "마일리지": [88, 91, 94, 92, 96, 102, 108, 104, 111, 119, 114, 109, 104, 99, 95, 92],
+    "재배치 작업": [96, 101, 104, 102, 109, 115, 121, 118, 127, 136, 129, 124, 119, 114, 108, 103],
+    "수요 예측": [72, 75, 78, 76, 81, 85, 91, 88, 94, 101, 97, 92, 88, 83, 79, 76],
+  },
+  "60": {
+    "인증·계정": [126, 130, 134, 138, 143, 149, 156, 162, 169, 161, 153, 146, 139],
+    "대여·반납": [178, 185, 192, 201, 209, 228, 236, 244, 252, 260, 248, 234, 222],
+    "결제": [164, 172, 181, 176, 190, 214, 242, 268, 318, 294, 271, 249, 232],
+    "마일리지": [92, 95, 99, 103, 108, 114, 121, 126, 132, 124, 117, 111, 105],
+    "재배치 작업": [104, 109, 114, 119, 125, 132, 139, 145, 152, 143, 135, 128, 121],
+    "수요 예측": [78, 81, 85, 89, 94, 99, 105, 111, 118, 109, 102, 96, 90],
+  },
+};
 export const dailyLabels = ["12.01", "12.02", "12.03", "12.04", "12.05", "12.06", "12.07"];
 export const outageSamples = { seoul: [0, 3, 0, 4, 2, 0, 9], daejeon: [1, 0, 0, 2, 0, 1, 3] };
 const failureSamples = { seoul: [8, 12, 16, 10, 19, 13, 34], daejeon: [3, 4, 6, 4, 11, 7, 13] };
@@ -55,8 +72,9 @@ export function trafficData(query: Pick<PlatformQuery, "range" | "service">) {
     { label: "이벤트 처리 대기", value: `${backlog}건`, note: backlogNote },
   ];
   const requestsSeries = requestSamples[query.service].map(value => hour ? Number((value * (query.service === "payment" ? .71 : 54 / 61)).toFixed(1)) : value);
-  const responseSeries = responseSamples.map((value, i) => hour && i === 9 ? p95 : value);
-  return { rows, metrics, requests, average, p95, errors, errorRate, backlog, backlogNote, requestsSeries, responseSeries, timeLabels: hour ? ["09:30", "09:50", "10:10", "10:30"] : ["10:15", "10:20", "10:25", "10:30"], interval: hour ? "09:30–10:30" : "10:15–10:30" };
+  const serviceResponses = responseSamples[query.range];
+  const responseSeries = serviceResponses["결제"].map((value, index) => query.service === "payment" ? value : Math.max(...Object.values(serviceResponses).map(samples => samples[index])));
+  return { rows, metrics, requests, average, p95, errors, errorRate, backlog, backlogNote, requestsSeries, responseSeries, responseStepMinutes: hour ? 5 : 1, timeLabels: hour ? ["09:30", "09:50", "10:10", "10:30"] : ["10:15", "10:20", "10:25", "10:30"], interval: hour ? "09:30–10:30" : "10:15–10:30" };
 }
 
 export function healthData(region: PlatformQuery["region"]) {

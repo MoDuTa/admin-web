@@ -13,6 +13,16 @@ const baseURL = process.env.MODUTA_QA_URL || "http://127.0.0.1:3107";
 const output = process.env.MODUTA_QA_DIR || path.join(os.tmpdir(), "moduta-platform-official-browser");
 const figmaDirectory = process.env.MODUTA_FIGMA_DIR || '/private/tmp/moduta-platform-official';
 const smokeOnly = process.argv.includes('--smoke');
+const expectedResponseSeries = {
+  '15': {
+    all: [154, 158, 161, 164, 170, 178, 194, 202, 218, 286, 251, 241, 226, 208, 192, 184],
+    payment: [122, 130, 143, 139, 147, 160, 181, 175, 218, 286, 251, 232, 219, 188, 176, 168],
+  },
+  '60': {
+    all: [178, 185, 192, 201, 209, 228, 242, 268, 318, 294, 271, 249, 232],
+    payment: [164, 172, 181, 176, 190, 214, 242, 268, 318, 294, 271, 249, 232],
+  },
+};
 const results = [];
 let serverProcesses = [];
 let browser;
@@ -128,6 +138,21 @@ async function chooseFilter(page, name, option) {
   await menu.getByRole('menuitemradio', { name: option, exact: true }).click();
   await menu.waitFor({ state: 'hidden' });
 }
+async function checkResponseChart(page, range, service, title = '응답시간 추이') {
+  const expected = expectedResponseSeries[range][service];
+  const card = page.getByRole('region', { name: title, exact: true });
+  const chart = card.locator('[data-chart="응답시간 추이"]');
+  await page.waitForFunction(({ title, expected }) => document.querySelector(`section[aria-label="${title}"] [data-chart="응답시간 추이"]`)?.getAttribute('data-series') === JSON.stringify([expected]), { title, expected });
+  const series = JSON.parse(await chart.getAttribute('data-series'));
+  assert.deepEqual(series, [expected], `${range}/${service}: response samples`);
+  assert.equal(await card.locator('strong').innerText(), `최대 ${Math.max(...series[0])} ms`);
+  const text = await card.innerText();
+  assert.ok(text.includes(`${range === '60' ? 5 : 1}분 단위`));
+  assert.ok(text.includes(service === 'payment' ? '결제 서비스 P95' : '서비스별 P95 중 최댓값'));
+  const points = (await chart.locator('polyline').getAttribute('points')).split(' ').map(point => point.split(',').map(Number));
+  assert.deepEqual(points, expected.map((value, index) => [index * 600 / (expected.length - 1), 130 - value / Math.max(320, ...expected) * 124]));
+  return series[0];
+}
 async function main() {
   await fs.mkdir(output, { recursive: true });
   await ensureServer();
@@ -225,6 +250,7 @@ async function main() {
     await page.waitForURL('**/platform/incidents');
     await page.getByRole('heading', { name: '장애 및 복구 상세', exact: true }).waitFor();
     await expectText(page.getByRole('table', { name: '감지부터 복구까지' }), /10:28:42/);
+    await checkResponseChart(page, '15', 'payment', '결제 응답시간');
     assert.equal(await page.getByRole('navigation', { name: '주 내비게이션' }).getByRole('link', { name: '장애 이력', exact: true }).getAttribute('aria-current'), 'page');
     await page.goBack();
     await page.getByRole('heading', { name: '운영 개요', exact: true }).waitFor();
@@ -275,35 +301,45 @@ async function main() {
     await login(page, 'platform.ops');
     await page.getByRole('navigation', { name: '주 내비게이션' }).getByRole('link', { name: '트래픽', exact: true }).click();
     const strip = page.getByRole('region', { name: '주요 지표' });
-    const chart = page.locator('[data-chart="전체 요청량"]');
-    await expectText(strip, /38,340건/);
-    const all15 = await chart.getAttribute('data-series');
-    await chooseFilter(page, '서비스 선택', '결제');
-    await expectText(strip, /5,760건/);
-    assert.equal(await page.getByRole('table', { name: '서비스별 트래픽' }).getByRole('row').count(), 2);
-    const payment15 = await page.locator('[data-chart="결제 요청량"]').getAttribute('data-series');
-    assert.notEqual(payment15, all15);
-    await chooseFilter(page, '조회 기간', '최근 1시간');
-    await expectText(strip, /18,480건/);
-    for (const value of [/5\.1 RPS/, /306 ms/]) assert.match(await strip.innerText(), value);
-    const payment60 = await page.locator('[data-chart="결제 요청량"]').getAttribute('data-series');
-    assert.notEqual(payment60, payment15);
     const table = page.getByRole('table', { name: '서비스별 트래픽' });
-    assert.match(await table.innerText(), /18,480건/);
-    assert.match(await table.innerText(), /306 ms/);
-    await page.reload();
-    await expectText(strip, /18,480건/);
-    assert.equal(await page.getByRole('button', { name: '조회 기간', exact: true }).getAttribute('data-value'), '60');
-    assert.equal(await page.getByRole('button', { name: '서비스 선택', exact: true }).getAttribute('data-value'), 'payment');
-    await chooseFilter(page, '서비스 선택', '전체 서비스');
-    await expectText(strip, /133,200건/);
-    assert.equal(await table.getByRole('row').count(), 7);
-    assert.notEqual(await chart.getAttribute('data-series'), payment60);
-    await page.goBack();
-    await expectText(strip, /18,480건/);
-    await page.goBack();
-    await expectText(strip, /5,760건/);
-    assert.equal(await page.getByRole('button', { name: '조회 기간', exact: true }).getAttribute('data-value'), '15');
+    const combinations = [
+      { range: '15', service: 'all', requests: '38,340건', average: '42.6 RPS', p95: '286 ms' },
+      { range: '15', service: 'payment', requests: '5,760건', average: '6.4 RPS', p95: '286 ms', filter: ['서비스 선택', '결제'] },
+      { range: '60', service: 'payment', requests: '18,480건', average: '5.1 RPS', p95: '306 ms', filter: ['조회 기간', '최근 1시간'] },
+      { range: '60', service: 'all', requests: '133,200건', average: '37.0 RPS', p95: '306 ms', filter: ['서비스 선택', '전체 서비스'] },
+    ];
+    async function checkTraffic({ range, service, requests, average, p95 }) {
+      await page.waitForURL(url => url.pathname === '/platform/traffic' && (url.searchParams.get('range') || '15') === range && (url.searchParams.get('service') || 'all') === service);
+      await expectText(strip, new RegExp(requests));
+      for (const value of [average, p95]) assert.ok((await strip.innerText()).includes(value));
+      assert.equal(await page.getByRole('button', { name: '조회 기간', exact: true }).getAttribute('data-value'), range);
+      assert.equal(await page.getByRole('button', { name: '서비스 선택', exact: true }).getAttribute('data-value'), service);
+      assert.equal(await table.getByRole('row').count(), service === 'all' ? 7 : 2);
+      assert.ok((await table.innerText()).includes(p95));
+      if (service === 'payment') assert.ok((await table.innerText()).includes(requests));
+      const responses = await checkResponseChart(page, range, service);
+      const requestsSeries = await page.locator(`[data-chart="${service === 'payment' ? '결제 요청량' : '전체 요청량'}"]`).getAttribute('data-series');
+      return { responses, requestsSeries };
+    }
+    const snapshots = [];
+    for (const combination of combinations) {
+      if (combination.filter) await chooseFilter(page, ...combination.filter);
+      const snapshot = await checkTraffic(combination);
+      if (snapshots.length) {
+        assert.notDeepEqual(snapshot.responses, snapshots.at(-1).responses);
+        assert.notEqual(snapshot.requestsSeries, snapshots.at(-1).requestsSeries);
+      }
+      snapshots.push(snapshot);
+      await page.reload();
+      assert.deepEqual(await checkTraffic(combination), snapshot);
+    }
+    assert.equal(new Set(snapshots.map(snapshot => JSON.stringify(snapshot.responses))).size, 4);
+    await page.getByRole('navigation', { name: '주 내비게이션' }).getByRole('link', { name: '장애 이력', exact: true }).click();
+    await page.waitForURL('**/platform/incidents');
+    for (let index = combinations.length - 1; index >= 0; index--) {
+      await page.goBack();
+      assert.deepEqual(await checkTraffic(combinations[index]), snapshots[index]);
+    }
   });
 
   const states = [

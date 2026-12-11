@@ -25,6 +25,16 @@ const { renderToStaticMarkup } = require('react-dom/server');
 const { PlatformWorkspace } = require('../src/components/operations/platform-workspace.tsx');
 const { trafficData, healthData, overviewData, platformQuery, platformPanel, numberFrom } = require('../src/lib/platform-operations.ts');
 const { navigationFor } = require('../src/lib/admin-design.ts');
+const expectedResponseSeries = {
+  '15': {
+    all: [154, 158, 161, 164, 170, 178, 194, 202, 218, 286, 251, 241, 226, 208, 192, 184],
+    payment: [122, 130, 143, 139, 147, 160, 181, 175, 218, 286, 251, 232, 219, 188, 176, 168],
+  },
+  '60': {
+    all: [178, 185, 192, 201, 209, 228, 242, 268, 318, 294, 271, 249, 232],
+    payment: [164, 172, 181, 176, 190, 214, 242, 268, 318, 294, 271, 249, 232],
+  },
+};
 
 // Render the actual App Router exports as well as the component below: an unused
 // new component can pass all fixture checks while the URL still serves the old UI.
@@ -61,10 +71,26 @@ for (const [range, service, expected] of [
   assert.deepEqual([data.requests, data.average, data.p95, data.errors, data.backlog], expected);
   assert.equal(data.requests, data.rows.reduce((sum, row) => sum + numberFrom(row.cells[1].text), 0));
   assert.equal(data.rows.length, service === 'all' ? 6 : 1);
-  assert.equal(Math.max(...data.responseSeries), data.p95);
-  assert.equal(data.requestsSeries.length, data.responseSeries.length);
-  assert.equal(data.timeLabels[0], range === '60' ? '09:30' : '10:15');
+  assert.equal(data.p95, Math.max(...data.rows.map(row => numberFrom(row.cells[3].text))));
+  assert.equal(data.metrics.find(metric => metric.label === '가장 느린 서비스 P95').value, `${data.p95} ms`);
+  assert.deepEqual(data.responseSeries, expectedResponseSeries[range][service]);
+  assert.equal(data.responseStepMinutes, range === '60' ? 5 : 1);
+  assert.equal(data.responseSeries.length, range === '60' ? 13 : 16);
+  assert.equal((data.responseSeries.length - 1) * data.responseStepMinutes, Number(range));
+  assert.deepEqual(data.timeLabels, range === '60' ? ['09:30', '09:50', '10:10', '10:30'] : ['10:15', '10:20', '10:25', '10:30']);
+  assert.notDeepEqual(data.responseSeries, trafficData({ range, service: service === 'all' ? 'payment' : 'all' }).responseSeries);
+  assert.notDeepEqual(data.responseSeries, trafficData({ range: range === '60' ? '15' : '60', service }).responseSeries);
+  if (range === '60') assert.notEqual(Math.max(...data.responseSeries), data.p95);
   assert.notDeepEqual(data.requestsSeries, trafficData({ range, service: service === 'all' ? 'payment' : 'all' }).requestsSeries);
+});
+test('응답시간: 같은 최고점이어도 전체 서비스와 결제의 구간별 표본은 다름', () => {
+  for (const range of ['15', '60']) {
+    const all = trafficData({ range, service: 'all' }).responseSeries;
+    const payment = trafficData({ range, service: 'payment' }).responseSeries;
+    assert.equal(Math.max(...all), Math.max(...payment));
+    assert.notDeepEqual(all, payment);
+    assert.ok(all.every((value, index) => value >= payment[index]));
+  }
 });
 for (const [region, expected] of [['all', [11, 12, 241736, 160, 24]], ['seoul', [5, 6, 120832, 112, 16]], ['daejeon', [6, 6, 120904, 48, 8]]]) test(`헬스체크 ${region}: 현재 정상, 검사 결과, 일별 실패 합계 일치`, () => {
   const data = healthData(region);
@@ -125,6 +151,18 @@ for (const [frame, screenId, search, title] of states) test(`실제 React 출력
     assert.match(html, /href="\/platform\/incidents"/);
     assert.match(html, /href="\/platform\/health\?region=seoul"/);
     assert.match(html, /href="\/platform\/health\?region=daejeon"/);
+  }
+  if (screenId === '308:8230' || screenId === '308:7349') {
+    const incident = screenId === '308:7349';
+    const { range, service } = incident ? { range: '15', service: 'payment' } : platformQuery(search);
+    const title = incident ? '결제 응답시간' : '응답시간 추이';
+    const card = html.match(new RegExp(`<section[^>]*aria-label="${title}"[^>]*>([\\s\\S]*?)</section>`))?.[1];
+    assert.ok(card, `${title} card must exist`);
+    const series = JSON.parse(card.match(/data-series="([^"]+)"/)[1]);
+    assert.deepEqual(series, [expectedResponseSeries[range][service]]);
+    assert.match(card, new RegExp(`<strong[^>]*>최대 ${Math.max(...series[0])} ms</strong>`));
+    assert.ok(card.includes(`${range === '60' ? 5 : 1}분 단위`));
+    assert.ok(card.includes(service === 'payment' ? '결제 서비스 P95' : '서비스별 P95 중 최댓값'));
   }
   if (search.range === '60' && search.service === 'payment') for (const text of ['18,480건', '5.1 RPS', '306 ms']) assert.ok(html.includes(text));
 });

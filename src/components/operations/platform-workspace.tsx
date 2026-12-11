@@ -43,9 +43,8 @@ function RequestChart({ range = "15", service = "all" }: Pick<PlatformQuery, "ra
   const data = trafficData({ range, service });
   return <PlatformChart title={service === "payment" ? "결제 요청량" : "전체 요청량"} series={[{ name: "요청량", values: data.requestsSeries, color: "green" }]} labels={data.timeLabels} unit="RPS" ceiling={service === "payment" ? 12 : 70}/>;
 }
-function ResponseChart({ range = "15", service = "all" }: Pick<PlatformQuery, "range" | "service">) {
-  const data = trafficData({ range, service });
-  return <PlatformChart title="응답시간 추이" series={[{ name: "P95", values: data.responseSeries, color: "blue" }]} labels={data.timeLabels} unit="ms" ceiling={320}/>;
+function ResponseChart({ responseSeries, timeLabels }: Pick<ReturnType<typeof trafficData>, "responseSeries" | "timeLabels">) {
+  return <PlatformChart title="응답시간 추이" series={[{ name: "P95", values: responseSeries, color: "blue" }]} labels={timeLabels} unit="ms" ceiling={320}/>;
 }
 
 function Overview() {
@@ -90,7 +89,7 @@ function Incident() {
   return <>
     <MetricStrip items={platformMetrics("308:7349")} links={[undefined, undefined, "/platform/circuit", "/platform/circuit", "/platform/traffic?service=payment"]}/>
     <div className={styles.incidentGrid}>
-      <Card title="결제 응답시간" note="1분 단위 · 결제 서비스 P95" action={<strong className={styles.chartValue}>상승 구간 {traffic.p95} ms</strong>} className={styles.chartCard}><ResponseChart range="15" service="payment"/></Card>
+      <Card title="결제 응답시간" note={`${traffic.responseStepMinutes}분 단위 · 결제 서비스 P95`} action={<strong className={styles.chartValue}>최대 {Math.max(...traffic.responseSeries)} ms</strong>} className={styles.chartCard}><ResponseChart responseSeries={traffic.responseSeries} timeLabels={traffic.timeLabels}/></Card>
       <Card title="현재 시민 영향" note="서울특별시 · 결제 서비스" className={styles.impact} action={<More href="/platform/circuit">서킷 상태</More>}><Status>조치 중</Status><h3>이용권 구매 승인이 지연되고 있습니다.</h3><p>{platformPanel("308:7445").paragraphs?.[1]?.text}</p></Card>
     </div>
     <TableCard panel={platformPanel("308:7453")} className={styles.historyTable}/>
@@ -126,7 +125,7 @@ function Traffic({ query }: { query: PlatformQuery }) {
     <MetricStrip items={data.metrics}/>
     <div className={styles.equalGrid}>
       <Card title={query.service === "payment" ? "결제 요청량" : "전체 요청량"} note={`${query.range === "60" ? "5분" : "1분"} 평균 RPS · 서울과 대전 합계`} action={<strong className={styles.chartValue}>최대 {Math.max(...data.requestsSeries)} RPS</strong>} className={styles.chartCard}><RequestChart {...query}/></Card>
-      <Card title="응답시간 추이" note={`${query.service === "payment" ? "결제" : "서비스별 최댓값"} · ${query.range === "60" ? "5분" : "1분"} 단위 P95`} action={<strong className={styles.chartValue}>최대 {data.p95} ms</strong>} className={styles.chartCard}><ResponseChart {...query}/></Card>
+      <Card title="응답시간 추이" note={`${query.service === "payment" ? "결제 서비스 P95" : "서비스별 P95 중 최댓값"} · ${data.responseStepMinutes}분 단위`} action={<strong className={styles.chartValue}>최대 {Math.max(...data.responseSeries)} ms</strong>} className={styles.chartCard}><ResponseChart responseSeries={data.responseSeries} timeLabels={data.timeLabels}/></Card>
     </div>
     <TableCard panel={{ ...platformPanel("308:8345"), rows: data.rows }} note={`조회 구간 ${data.interval} · ${query.service === "payment" ? "결제" : "전체 서비스"} · 요청량, 지연, 오류를 같은 기간으로 비교합니다.`}/>
   </>;
