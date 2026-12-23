@@ -13,3 +13,16 @@ coverage
 *.log
 *.tsbuildinfo
 .DS_Store
+ci/
+.idea/
+bak/
+**/.git
+**/.idea
+**/.aws
+**/.ssh
+**/.env*
+**/.npmrc
+**/*.pem
+**/*.key
+**/credentials.json
+**/token.json

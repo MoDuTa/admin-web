@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && github.sha) || github.ref }}
   cancel-in-progress: true
 jobs:
   quality:
@@ -15,10 +15,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -31,39 +31,123 @@ jobs:
           if node -e "process.exit(require('./package.json').scripts?.test ? 0 : 1)"; then
             npm test
           else
-            echo "::notice::테스트 스크립트가 아직 없습니다. lint·타입·빌드만 검증합니다."
+            echo "::notice::npm test 스크립트가 없어 개별 회귀 스크립트를 실행합니다."
           fi
+      - name: Run auth, platform and workspace regressions
+        run: |
+          node --test scripts/review-auth-regression.cjs scripts/platform-monitoring-regression.cjs
+          node scripts/review-workspace-regression.cjs
       - run: npm run build
 
   docker:
     name: CI / Docker
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      producer: ${{ steps.origin.outputs.attempt }}
+      index: ${{ steps.images.outputs.index }}
+      artifact: ${{ steps.archive.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build production image
-        run: docker build --tag admin-web:ci .
-      - name: Start container
-        id: start
-        run: docker run --detach --name admin-web-smoke --publish 127.0.0.1:3000:3000 admin-web:ci
-      - name: Wait for HTTP 200 on /
+      - name: Test image policy and workflow without credentials
+        run: python3 -B ci/checks.py
+      - name: Require the original OCI producer
+        id: origin
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          github.ref_protected && github.event.deleted == false &&
+          github.event.repository.fork == false && vars.ECR_PUBLISH_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B ci/recovery.py
+      - name: Build standalone image and require HTTP 200
+        id: images
+        env:
+          PRODUCER_ATTEMPT: ${{ steps.origin.outputs.attempt }}
+          ECR_PUBLISH_ENABLED: ${{ vars.ECR_PUBLISH_ENABLED }}
+          ECR_ACCOUNT_ID: ${{ vars.ECR_ACCOUNT_ID }}
+          ECR_ROLE_ARN: ${{ vars.ECR_ROLE_ARN }}
+          ECR_PUBLISH_TARGETS: ${{ vars.ECR_PUBLISH_TARGETS }}
+          PREPARE_ECR: >-
+            ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+                github.ref_protected && github.event.deleted == false && github.event.after == github.sha &&
+                github.event.repository.fork == false && github.repository == 'MoDuTa/admin-web' &&
+                github.repository_id == '1456322448' && github.repository_owner_id == '356139991' &&
+                vars.ECR_PUBLISH_ENABLED == 'true' }}
+        run: python3 -B ci/images.py
+      - name: Save approved, verified OCI manifests and layers
+        if: steps.images.outputs.index != ''
+        id: archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-${{ github.sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/verified-oci
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: ECR / Publish
+    needs: [quality, docker]
+    if: >-
+      success() && !cancelled() &&
+      needs.quality.result == 'success' && needs.docker.result == 'success' &&
+      needs.docker.outputs.producer != '' &&
+      needs.docker.outputs.index != '' && needs.docker.outputs.artifact != '' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.event.deleted == false && github.event.after == github.sha &&
+      github.event.repository.fork == false && github.repository == 'MoDuTa/admin-web' &&
+      github.repository_id == '1456322448' && github.repository_owner_id == '356139991' &&
+      vars.ECR_PUBLISH_ENABLED == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ECR_PUBLISH_ENABLED: ${{ vars.ECR_PUBLISH_ENABLED }}
+      ECR_ACCOUNT_ID: ${{ vars.ECR_ACCOUNT_ID }}
+      ECR_ROLE_ARN: ${{ vars.ECR_ROLE_ARN }}
+      ECR_PUBLISH_TARGETS: ${{ vars.ECR_PUBLISH_TARGETS }}
+      PRODUCER_ATTEMPT: ${{ needs.docker.outputs.producer }}
+      INDEX_DIGEST: ${{ needs.docker.outputs.index }}
+      AWS_EC2_METADATA_DISABLED: 'true'
+      AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true'
+    steps:
+      - name: Start publication budget before fetching the bundle
+        run: echo "PUBLISH_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.docker.outputs.artifact }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: ${{ runner.temp }}/verified-oci
+      - name: Verify checkout, approval, index, manifests and layers before authentication
+        id: verified
+        run: python3 -B ci/ecr.py verify
+      - name: Prepare registry client
         run: |
-          for attempt in {1..30}; do
-            if http_code=$(curl --silent --show-error --max-time 3 \
-              --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/) && [ "$http_code" = "200" ]; then
-              echo "GET / returned HTTP $http_code"
-              exit 0
-            fi
-            echo "Attempt $attempt/30 returned HTTP $http_code"
-            sleep 2
-          done
-          exit 1
-      - name: Show container logs on failure
-        if: failure() && steps.start.outcome != 'skipped'
-        run: docker logs admin-web-smoke
-      - name: Remove container
-        if: always() && steps.start.outcome == 'success'
-        run: docker rm --force admin-web-smoke
+          if ! command -v skopeo >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y skopeo
+          fi
+          aws --version
+          skopeo --version
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ steps.verified.outputs.role }}
+          allowed-account-ids: ${{ steps.verified.outputs.account }}
+          aws-region: ap-northeast-2
+          audience: sts.amazonaws.com
+          unset-current-credentials: true
+      - name: Publish immutable commit tag and verify remote manifest
+        run: python3 -B ci/ecr.py publish
