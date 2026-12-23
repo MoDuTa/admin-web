@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -12,6 +13,7 @@ from unittest.mock import patch
 
 import ecr
 import oci
+import recovery
 from project import REPOSITORY, REPOSITORY_ID, TARGETS
 
 SHA = "a1" * 20
@@ -59,6 +61,8 @@ class Workflow(unittest.TestCase):
         for key, job in self.jobs.items():
             self.assertNotIn("environment", job)
             permissions = dict(self.workflow["permissions"])
+            if key == BUILD:
+                permissions["actions"] = "read"
             if key == "publish":
                 permissions["id-token"] = "write"
             self.assertEqual(job.get("permissions", self.workflow["permissions"]), permissions)
@@ -92,6 +96,7 @@ class Workflow(unittest.TestCase):
             {
                 "success()",
                 "!cancelled()",
+                f"needs.{BUILD}.outputs.producer != ''",
                 f"needs.{BUILD}.outputs.index != ''",
                 f"needs.{BUILD}.outputs.artifact != ''",
             }
@@ -125,6 +130,24 @@ class Workflow(unittest.TestCase):
         self.assertEqual(download["with"]["digest-mismatch"], "error")
         self.assertIn(f"needs.{BUILD}.outputs.artifact", download["with"]["artifact-ids"])
         self.assertNotRegex(str(steps), "docker build|images.py|actions/cache|secrets\\.")
+
+
+    def test_bundle_identity_and_lifetime(self):
+        producer = self.jobs[BUILD]
+        upload = self.steps["archive"]["with"]
+        self.assertEqual(upload["retention-days"], 7)
+        self.assertIn("github.run_id", upload["name"])
+        self.assertNotIn("github.run_attempt", upload["name"])
+        self.assertFalse(upload.get("overwrite", False))
+        self.assertEqual(self.steps["origin"]["run"], "python3 -B ci/recovery.py")
+        self.assertEqual(producer["outputs"]["artifact"], "${{ steps.archive.outputs.artifact-id }}")
+        self.assertEqual(producer["outputs"]["index"], "${{ steps.images.outputs.index }}")
+        self.assertEqual(producer["outputs"]["producer"], "${{ steps.origin.outputs.attempt }}")
+        self.assertEqual(self.job["env"]["INDEX_DIGEST"], "${{ needs." + BUILD + ".outputs.index }}")
+        self.assertEqual(
+            self.job["env"]["PRODUCER_ATTEMPT"], "${{ needs." + BUILD + ".outputs.producer }}"
+        )
+        self.assertLess(ecr.WORK_SECONDS, self.job["timeout-minutes"] * 60)
 
 
 class Publisher(unittest.TestCase):
@@ -161,6 +184,9 @@ class Publisher(unittest.TestCase):
             "GITHUB_EVENT_PATH": str(event),
             "GITHUB_REF_PROTECTED": "true",
             "GITHUB_RUN_ID": "100",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "PRODUCER_ATTEMPT": "1",
+            "PUBLISH_STARTED": str(int(time.time())),
             "GITHUB_STEP_SUMMARY": str(self.path / "summary"),
             "GITHUB_OUTPUT": str(self.path / "outputs"),
             "GITHUB_SERVER_URL": "https://github.com",
@@ -206,6 +232,8 @@ class Publisher(unittest.TestCase):
     def read(self, cmd, **kwargs):
         if cmd == ["git", "rev-parse", "HEAD"]:
             return SHA
+        self.assertGreater(kwargs["timeout"], 0)
+        self.assertLessEqual(kwargs["timeout"], 30)
         self.assertEqual(cmd[:5], ["aws", "--region", "ap-northeast-2", "--output", "json"])
         self.commands.append(cmd[6])
         if cmd[5:] == ["sts", "get-caller-identity"]:
@@ -228,11 +256,20 @@ class Publisher(unittest.TestCase):
         result = self.responses.pop(0)
         if isinstance(result, Exception):
             raise result
-        return oci.encode(result)
+        return result if isinstance(result, bytes) else oci.encode(result)
 
     def run_client(self, cmd, **kwargs):
         self.assertEqual(cmd[0], "skopeo")
         self.commands.append(cmd[1])
+        self.assertGreater(kwargs["timeout"], 0)
+        self.assertLessEqual(kwargs["timeout"], 600)
+        if cmd[1] == "copy":
+            self.assertGreater(kwargs["timeout"], 30)
+        if getattr(self, "timeout_command", None) == cmd[1]:
+            if cmd[1] == "login":
+                self.auth = Path(cmd[cmd.index("--authfile") + 1])
+                self.auth.touch()
+            raise subprocess.TimeoutExpired(cmd, 10, stderr=b"private-failure")
         if cmd[1] == "login":
             self.assertEqual(kwargs["input"], b"fixture")
             self.assertIn("--password-stdin", cmd)
@@ -460,6 +497,155 @@ class Publisher(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     ecr.main("publish")
                 self.assertFalse(self.auth.exists())
+
+
+
+    def test_producer_history(self):
+        self.assertEqual(recovery.first_producer(), "1")
+        os.environ["GITHUB_RUN_ATTEMPT"] = "2"
+        upload = {"name": recovery.ARCHIVE, "conclusion": "skipped"}
+        job = {
+            "run_id": 100,
+            "run_attempt": 1,
+            "head_branch": "main",
+            "head_sha": SHA,
+            "name": recovery.PRODUCER,
+            "status": "completed",
+            "conclusion": "failure",
+            "steps": [upload],
+        }
+        page = {"total_count": 1, "jobs": [job]}
+        with patch.object(recovery, "attempt_jobs", return_value=page) as history:
+            self.assertEqual(recovery.first_producer(), "2")
+            history.assert_called_once_with("100", 1)
+            for field, value in [
+                ("name", "other"),
+                ("conclusion", "success"),
+                ("run_id", 101),
+                ("head_sha", "b" * 40),
+                ("head_branch", "develop"),
+                ("run_attempt", 2),
+                ("status", "in_progress"),
+                ("steps", []),
+            ]:
+                with patch.dict(job, {field: value}), self.assertRaises(ValueError):
+                    recovery.first_producer()
+            with patch.dict(page, total_count=2), self.assertRaises(ValueError):
+                recovery.first_producer()
+            for result in ("success", "cancelled", None):
+                with patch.dict(upload, conclusion=result), self.assertRaises(ValueError):
+                    recovery.first_producer()
+        self.assertEqual(self.commands, [])
+
+    def test_expiry_and_provenance_before_authentication(self):
+        now = int(time.time())
+        with patch.object(time, "time", return_value=now):
+            self.seal()
+        with patch.object(time, "time", return_value=now + 7 * 86400):
+            self.denied()
+        with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2", PRODUCER_ATTEMPT="2"):
+            self.denied()
+        with patch.dict(os.environ, GITHUB_RUN_ID="777"):
+            self.denied()
+        for field in ("PRODUCER_ATTEMPT", "GITHUB_RUN_ATTEMPT", "INDEX_DIGEST"):
+            with patch.dict(os.environ, {field: ""}):
+                self.denied()
+        (self.root / "index.json").unlink()
+        with self.assertRaises(FileNotFoundError):
+            ecr.main("verify")
+        self.assertEqual(self.commands, [])
+
+    def test_new_build_cannot_replace_original_index(self):
+        original = os.environ["INDEX_DIGEST"]
+        self.config["config"]["Labels"]["rebuilt"] = "1"
+        self.seal()
+        self.assertNotEqual(os.environ["INDEX_DIGEST"], original)
+        os.environ["INDEX_DIGEST"] = original
+        self.denied()
+
+    def test_bad_cli_response_never_starts_upload(self):
+        for response in (b"{", b'{"images":[],"images":[],"failures":[]}', b"null"):
+            self.responses = [response]
+            with self.assertRaises(ValueError):
+                ecr.main("publish")
+        for key in ("registryId", "repositoryName"):
+            response = self.absent()
+            response["failures"][0][key] = "wrong"
+            self.responses = [response]
+            with self.assertRaises(ValueError):
+                ecr.main("publish")
+        self.assertNotIn("get-login-password", self.commands)
+
+    def test_account_timeout_stops_all(self):
+        with (
+            patch.object(subprocess, "check_output", side_effect=self.timeout_at("get-caller-identity")),
+            self.assertRaisesRegex(ValueError, "account not verified"),
+        ):
+            ecr.publish(self.job, self.root, {NAME: self.expected})
+        self.assertEqual(self.commands, [])
+
+    def timeout_at(self, command):
+        def read(cmd, **kwargs):
+            if command in cmd:
+                raise subprocess.TimeoutExpired(cmd, 30, stderr=b"private-failure")
+            return self.read(cmd, **kwargs)
+
+        return read
+
+    def test_query_password_and_login_timeouts(self):
+        for command in ("batch-get-image", "get-login-password", "login"):
+            self.commands.clear()
+            self.responses = [self.absent()]
+            with (
+                patch.object(subprocess, "check_output", side_effect=self.timeout_at(command)),
+                patch.object(self, "timeout_command", command, create=True),
+                self.assertRaises(ValueError),
+            ):
+                ecr.main("publish")
+            self.assertNotIn("copy", self.commands)
+            summary = (self.path / "summary").read_text()
+            self.assertIn("timeout", summary)
+            self.assertNotIn("private-failure", summary)
+        self.assertFalse(self.auth.exists())
+
+    def test_lost_copy_response_requires_exact_recheck(self):
+        self.timeout_command = "copy"
+        self.responses = [self.absent(), self.found()]
+        ecr.main("publish")
+        self.assertIn("confirmed after timeout", (self.path / "summary").read_text())
+        self.assertFalse(self.auth.exists())
+        self.responses = [self.found()]
+        ecr.main("publish")
+        self.assertEqual(self.commands.count("copy"), 1)
+        for reply in (
+            self.found(oci.digest(b"collision")),
+            self.absent(),
+            subprocess.TimeoutExpired("lookup", 30),
+            subprocess.CalledProcessError(1, "lookup"),
+        ):
+            self.responses = [self.absent(), reply]
+            with self.assertRaises(ValueError):
+                ecr.main("publish")
+            self.assertFalse(self.auth.exists())
+
+    def test_budget_records_unattempted_targets(self):
+        with (
+            patch.object(time, "time", side_effect=[100, 100 + ecr.WORK_SECONDS]),
+            patch.dict(os.environ, PUBLISH_STARTED="100"),
+            self.assertRaises(ValueError),
+        ):
+            ecr.publish(self.job, self.root, {NAME: self.expected})
+        self.assertEqual(self.commands, ["get-caller-identity"])
+        self.assertIn("not attempted (deadline)", (self.path / "summary").read_text())
+
+    def test_changed_config_and_manifest_are_rejected(self):
+        manifest = json.loads((self.root / "index.json").read_bytes())["manifests"][0]
+        for desc in (manifest, json.loads(oci.blob(self.root, manifest["digest"]).read_bytes())["config"]):
+            path = oci.blob(self.root, desc["digest"])
+            original = path.read_bytes()
+            path.write_bytes(b"x" * len(original))
+            self.denied()
+            path.write_bytes(original)
 
 
 if __name__ == "__main__":
