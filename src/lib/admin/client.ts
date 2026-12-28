@@ -84,8 +84,9 @@ export async function signOut(profile: Profile) {
   let destination = "/login";
   try {
     await submit("logout", { context: profile.context });
-  } catch {
-    destination = "/login?notice=unconfirmed";
+  } catch (error) {
+    destination = error instanceof RequestError && error.code === "ADMIN_LOGOUT_PENDING"
+      ? "/login?notice=retry-logout" : "/login?notice=unconfirmed";
   }
   notifyTabs("logout", profile.context);
   window.location.replace(destination);

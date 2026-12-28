@@ -9,6 +9,10 @@ export type Session = {
   rotatingUntil?: number;
   rotationOwner?: string;
   changingUntil?: number;
+  logoutRequested?: boolean;
+  previousLogout?: { context: string; until: number };
+  // Short-lived, encrypted pointer for ACC-12 only. It grants no access.
+  logoutTarget?: { id: string; context: string };
 };
 export type Snapshot = { value: Session; raw: string };
 const runtime = globalThis as typeof globalThis & {
@@ -158,7 +162,7 @@ export async function remove(id: string) {
   } catch (e) { unavailable(e); }
 }
 
-export async function snapshot(id: string): Promise<Snapshot | undefined> {
+export async function snapshot(id: string, forLogout = false): Promise<Snapshot | undefined> {
   if (!valid(id)) return;
   try {
     const redis = await connection();
@@ -172,6 +176,7 @@ export async function snapshot(id: string): Promise<Snapshot | undefined> {
       await compareAndSet(id, raw, null);
       return;
     }
+    if (value.logoutTarget && !forLogout) return;
     const record = { value, raw };
     if (Math.min(value.profile.expiresAt, value.rotatingUntil ?? Infinity) <= Date.now()) {
       await replace(id, record, null);

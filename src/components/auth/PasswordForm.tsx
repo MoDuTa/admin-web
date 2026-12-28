@@ -1,15 +1,17 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useContext, useState, type FormEvent } from "react";
 import { validPassword, type Profile } from "@/lib/admin/access";
 import { enter, signOut, submit } from "@/lib/admin/client";
 import { AuthField, Submit } from "./Controls";
 import { AuthLayout } from "./Brand";
 import { Recovery } from "./Recovery";
+import { PauseSessionChecks } from "./SessionBoundary";
 
 export function PasswordForm({ profile }: { profile?: Profile; token?: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const pauseChecks = useContext(PauseSessionChecks);
   if (profile?.sessionType !== "FIRST_CHANGE_RESTRICTED") return <Recovery stage="request" />;
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -22,12 +24,14 @@ export function PasswordForm({ profile }: { profile?: Profile; token?: string })
     if (newPassword === currentPassword) return setError("임시 비밀번호와 다른 비밀번호를 입력해 주세요.");
     setBusy(true);
     setError("");
+    const resumeChecks = pauseChecks?.();
     try {
       const result = await submit<Profile | { loginRequired: true }>("password", {
         currentPassword, newPassword, context: profile.context,
       });
       enter("loginRequired" in result ? null : result);
     } catch (e) {
+      resumeChecks?.();
       setError(e instanceof Error ? e.message : "처리 결과를 확인해 주세요.");
       setBusy(false);
     }

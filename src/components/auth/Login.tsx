@@ -7,12 +7,24 @@ import type { Profile } from "@/lib/admin/access";
 import { AuthLayout, Wordmark } from "./Brand";
 import { AuthField, Submit } from "./Controls";
 
-export function Login({ initialId = "", notice }: { initialId?: string; notice?: string }) {
+export function Login({ initialId = "", notice, retryLogout }: { initialId?: string; notice?: string; retryLogout?: boolean }) {
 
   const [id, setId] = useState(initialId);
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  async function finishLogout() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await submit("logout", { retry: true });
+      window.location.replace("/login");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "서버 로그아웃을 확인할 수 없습니다.");
+      setBusy(false);
+    }
+  }
 
   async function handleLogin(event: FormEvent) {
     event.preventDefault();
@@ -32,6 +44,10 @@ export function Login({ initialId = "", notice }: { initialId?: string; notice?:
     <AuthLayout variant="login" image="bicycle">
       <div className="auth-login-content">
         <Wordmark />
+        {retryLogout && <section className="auth-login-form">
+          <p role="alert">이전 세션을 종료하지 못했습니다. 연결이 복구되면 로그아웃을 다시 시도해 주세요.</p>
+          <button className="auth-back" type="button" disabled={busy} onClick={finishLogout}>로그아웃 다시 시도</button>
+        </section>}
         <form method="post" onSubmit={handleLogin} className="auth-login-form">
           <p className="auth-kicker">모두타 통합 운영센터</p>
           <h1>관리자 로그인</h1>

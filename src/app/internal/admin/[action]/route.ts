@@ -3,7 +3,7 @@ import { object } from "@/lib/admin/access";
 import { ApiError, forbidden, invalid, localMode } from "@/lib/admin/gateway";
 import { requestFor } from "@/lib/admin/commands";
 import { registry } from "@/lib/admin/registry";
-import { authorized, change, checkReady, cookie, current, login, logout, sessionProfile } from "@/lib/admin/session";
+import { authorized, change, checkReady, cookie, current, login, logout, retryLogout, sessionProfile } from "@/lib/admin/session";
 
 export const runtime = "nodejs";
 
@@ -64,12 +64,30 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ act
       return reply(result.profile, 200, result.id);
     }
     if (action === "logout") {
-      try { await logout(id, input.context); }
-      catch (e) {
+      // A retry must never clear the cookie of a later, unrelated login.
+      const retry = input.retry === true;
+      const pendingCookie = cookie + "-logout";
+      const target = retry ? req.cookies.get(pendingCookie)?.value ?? "" : id;
+      const finish = (body: object, status: number, pending = false) => {
+        const response = reply(body, status, retry ? undefined : "");
+        if (pending || retry) {
+          response.cookies.set(pendingCookie, pending ? target : "", {
+            path: "/internal/admin/logout", httpOnly: true, sameSite: "strict", secure: origin.startsWith("https:"),
+            ...(pending ? {} : { maxAge: 0 }),
+          });
+        }
+        return response;
+      };
+      try {
+        if (retry) await retryLogout(target);
+        else await logout(target, input.context);
+      } catch (e) {
         if (e instanceof ApiError && e.code === "ADMIN_CONTEXT") throw e;
-        return reply({ message: "서버 로그아웃을 확인할 수 없습니다." }, 502, "");
+        if (target && e instanceof ApiError && ["ADMIN_SESSION_STORE", "ADMIN_SESSION_CONFIG"].includes(e.code))
+          return finish({ code: "ADMIN_LOGOUT_PENDING", message: "저장소 연결 후 로그아웃을 다시 시도해 주세요." }, 503, true);
+        return finish({ code: "ADMIN_LOGOUT_UNCONFIRMED", message: "서버 로그아웃을 확인할 수 없습니다." }, 502);
       }
-      return reply({ signedOut: true }, 200, "");
+      return finish({ signedOut: true }, 200);
     }
     if (action === "password") {
       const result = await change(id, input);

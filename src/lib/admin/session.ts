@@ -97,9 +97,11 @@ async function rotate(id: string, context: unknown, old: Session["tokens"]) {
       if (Date.now() >= rotatingUntil) expired();
       if (!await replace(id, claimed, { ...session, tokens: next.tokens })) expired();
       return;
-    } catch {
-      // Never resend ACC-11 or restore the original record after response loss.
+    } catch (error) {
+      // A lost Redis reply can follow a committed token swap. Delete only the
+      // uncommitted claim and never replay ACC-11 with the previous token.
       await replace(id, claimed, null);
+      if (error instanceof ApiError && error.code === "ADMIN_SESSION_STORE") throw error;
       expired();
     }
   }
@@ -187,32 +189,87 @@ export async function change(id: string, input: Record<string, unknown>) {
   const changingUntil = Date.now() + 60000;
   if ((session.changingUntil ?? 0) > Date.now() ||
       !await replace(id, before, { ...session, changingUntil })) throw new ApiError(409, "ADMIN_BUSY");
+  let changed = false;
   try {
     const { data } = await authorized(id, context, { path: "/me/account/password", method: "PUT",
       body: { currentPassword, newPassword } });
-    const latest = await requireSession(id, context);
-    if (!await replace(id, latest, null)) expired();
-    if (!object(data)) malformed();
-    if (data.result === "CHANGED_LOGIN_REQUIRED") return null;
-    if (data.result !== "CHANGED") malformed();
+    if (!object(data) || data.result !== "CHANGED") {
+      const latest = await requireSession(id, context);
+      if (!await replace(id, latest, null)) expired();
+      if (object(data) && data.result === "CHANGED_LOGIN_REQUIRED") return null;
+      malformed();
+    }
+    changed = true;
     const next = create(data.session);
     if (next.profile.roleCode !== session.profile.roleCode || next.profile.tenantId !== session.profile.tenantId ||
         next.profile.sessionType === "FIRST_CHANGE_RESTRICTED") malformed();
-    return install("", next);
+
+    // Keep the old record reserved until the replacement has been published.
+    // A concurrent logout can then follow it, even from another Pod.
+    // Web Locks may queue a logout from the previous tab until the new
+    // cookie is installed. Accept that context only for this direct successor.
+    const until = Math.min(session.profile.expiresAt, Date.now() + 60_000);
+    next.previousLogout = { context: session.profile.context, until };
+    const installed = await install("", next);
+    let published = false;
+    try {
+      for (;;) {
+        const latest = await requireSession(id, context);
+        if (latest.value.changingUntil !== changingUntil || changingUntil <= Date.now()) expired();
+        const receipt: Session = {
+          profile: { ...session.profile, expiresAt: until },
+          tokens: { access: "", refresh: "", until: 0 },
+          logoutTarget: { id: installed.id, context: installed.profile.context },
+        };
+        if (!await replace(id, latest, receipt)) continue;
+        published = true;
+        if (latest.value.logoutRequested) expired();
+        return installed;
+      }
+    } finally {
+      if (!published) await logout(installed.id, installed.profile.context);
+    }
   } catch (error) {
     const latest = await snapshot(id);
     if (latest?.value.changingUntil === changingUntil && !latest.value.rotatingUntil)
-      await replace(id, latest, { ...latest.value, changingUntil: undefined });
+      await replace(id, latest, changed ? null : { ...latest.value, changingUntil: undefined });
     throw error;
   }
 }
 
+// Called only with the HttpOnly, logout-path-only recovery cookie.
+export async function retryLogout(id: string) {
+  const previous = await snapshot(id, true);
+  if (!previous) throw new ApiError(502, "ADMIN_LOGOUT_UNCONFIRMED");
+  return logout(id, previous.value.profile.context);
+}
+
 export async function logout(id: string, context: unknown) {
   let record;
-  do {
-    if (!await current(id)) return;
-    record = await available(id, context);
-  } while (!await replace(id, record, null));
+  for (let wait = 30; ; wait = Math.min(wait * 2, 250)) {
+    record = await snapshot(id, true);
+    // A missing web record is not proof of a successful Account logout.
+    if (!record) throw new ApiError(502, "ADMIN_LOGOUT_UNCONFIRMED");
+    const session = record.value;
+    if (session.profile.context !== context &&
+        !(session.previousLogout && session.previousLogout.context === context && session.previousLogout.until > Date.now()))
+      throw new ApiError(409, "ADMIN_CONTEXT");
+    if (session.logoutTarget) {
+      id = session.logoutTarget.id;
+      context = session.logoutTarget.context;
+      continue;
+    }
+    if (session.rotatingUntil) {
+      await delay(wait);
+      continue;
+    }
+    if ((session.changingUntil ?? 0) > Date.now()) {
+      if (!session.logoutRequested && !await replace(id, record, { ...session, logoutRequested: true })) continue;
+      await delay(wait);
+      continue;
+    }
+    if (await replace(id, record, null)) break;
+  }
   const { access, refresh, until } = record.value.tokens;
   const body = until > Date.now() ? { accessToken: access } : { refreshToken: refresh };
   for (let attempt = 0; ; attempt++) {
