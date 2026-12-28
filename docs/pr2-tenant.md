@@ -1,6 +1,6 @@
 # PR 2 참여 지자체와 운영 준비
 
-백엔드 develop `91f52d4`의 [Tenant API 명세](https://github.com/MoDuTa/backend/blob/91f52d4/docs/tenant/Tenant_API명세서.md#L46-L72), [Gateway 경로](https://github.com/MoDuTa/backend/blob/91f52d4/gateway/src/main/resources/routes.yaml#L467-L494), [관리자 Controller](https://github.com/MoDuTa/backend/tree/91f52d4/services/tenant/src/main/java/com/moduta/tenant/api/central)를 대조했다. 기존 업무 명령 85개 중 지자체 관련 9개를 재사용했다. [이슈 #199](https://github.com/MoDuTa/backend/issues/199)와 [병합된 PR #260](https://github.com/MoDuTa/backend/pull/260)에서 추가된 활성화·재개 9개를 연동해 Tenant 명령은 총 18개다.
+백엔드 develop `9cbc3f0`의 [Tenant API 명세](https://github.com/MoDuTa/backend/blob/9cbc3f0/docs/tenant/Tenant_API명세서.md#L46-L72), [Gateway 경로](https://github.com/MoDuTa/backend/blob/9cbc3f0/gateway/src/main/resources/routes.yaml#L467-L494), [관리자 Controller](https://github.com/MoDuTa/backend/tree/9cbc3f0/services/tenant/src/main/java/com/moduta/tenant/api/central)를 대조했다. 기존 업무 명령 85개 중 지자체 관련 9개를 재사용했다. [이슈 #199](https://github.com/MoDuTa/backend/issues/199)와 [병합된 PR #260](https://github.com/MoDuTa/backend/pull/260)에서 추가된 활성화·재개 9개를 연동해 Tenant 명령은 총 18개다.
 
 ## 화면과 권한
 
@@ -39,13 +39,13 @@
 | 21 | `activationAccept` | `POST /api/central/tenant/activation-requests/{requestId}/acceptances` | 선택 공문 `documentNo`·`receivedOn`은 함께 입력. 200 `ACCEPTED`와 `NOT_PASSED` 구분 |
 | 22 | `activationReject` | `POST /api/central/tenant/activation-requests/{requestId}/rejections` | 선택 `rejectReason`, `REJECTED` 확인 |
 
-대표 관리자 조회는 [API-ACC-46](https://github.com/MoDuTa/backend/blob/91f52d4/docs/account/Account_API명세서.md#L2450-L2467)의 `GET /api/central/account/tenant-masters/{id}`이며 계정 명령에 한 번만 집계한다. API-ACC-55는 Tenant 내부 호출이다.
+대표 관리자 조회는 [API-ACC-46](https://github.com/MoDuTa/backend/blob/9cbc3f0/docs/account/Account_API명세서.md#L2450-L2467)의 `GET /api/central/account/tenant-masters/{id}`이며 계정 명령에 한 번만 집계한다. API-ACC-55는 Tenant 내부 호출이다.
 
 ## 처리 기준과 남은 확인
 
 - 목록은 `size=10`과 응답 `page.nextCursor`를 사용한다. 서버 기본값은 20이고 허용 범위는 1~100이다. 지자체 번호 오름차순, 작업 이력 번호 내림차순, 요청은 대기 우선 후 제출 일시와 요청 번호 오름차순이다. 검색을 바꾸면 첫 쪽으로 돌아간다. 요약 숫자는 현재 표시한 쪽의 건수다.
 - 중복 결과가 `BLOCKED`면 저장을 막는다. `PAST_RECORD_ONLY`는 정리가 끝난 모든 기록을 공문과 대조하면 `confirmedPastTenantIds`를 보낸다. 버전 충돌이나 이미 처리된 요청은 최신 상태를 조회한다. 등록·제출의 결과가 불분명할 때는 동일한 본문과 멱등키로만 재시도한다.
-- [등록 구현](https://github.com/MoDuTa/backend/blob/91f52d4/services/tenant/src/main/java/com/moduta/tenant/application/tenant/RegisterTenant.java#L75-L84)은 아웃박스에 남긴 직후 `isDeploymentRequested=false`를 반환한다. 등록은 유지하고 전달 여부 미확인을 안내한다. 배포 완료 후 대표 발급이 가능하다. 이 필드의 향후 유지 여부는 명세 7장의 협의 항목이다.
+- [등록 구현](https://github.com/MoDuTa/backend/blob/9cbc3f0/services/tenant/src/main/java/com/moduta/tenant/application/tenant/RegisterTenant.java#L75-L84)은 아웃박스에 남긴 직후 `isDeploymentRequested=false`를 반환한다. 등록은 유지하고 전달 여부 미확인을 안내한다. 배포 완료 후 대표 발급이 가능하다. 이 필드의 향후 유지 여부는 명세 7장의 협의 항목이다.
 - `READY`는 최초 활성화 6개, `PAUSED`는 이관 준비를 제외한 재개 5개 항목을 확인한다. 제출 때와 수락 때 모두 서버가 다시 점검한다. 수락이 미통과하면 대기를 유지한다. `TNT_STATUS_CHANGED`·`TNT_REQUEST_ALREADY_HANDLED`는 다시 조회한 뒤 처리한다.
 - 운영 중지 예약은 API-TNT-09~11·23~25, 운영 종료 예약은 26~28에 정의돼 있다. 현재 Gateway에 경로 패턴은 있으나 Tenant에 등록·교체·취소 Controller가 없어 요청 명령을 만들지 않았다. 조회 응답의 예약 정보와 준비 안내만 보여 준다. Controller 구현 후 `expectedVersion`, 공문, 예약 번호와 종료 확인 문구를 다시 대조한다.
 
@@ -55,6 +55,13 @@
 - [백엔드 #242](https://github.com/MoDuTa/backend/issues/242)는 확인 시점에 열려 있다. 프론트는 정책 차수를 자체 비교하지 않는다. 제출·수락의 HTTP 200 `NOT_PASSED`에서 `check.items`의 `IMPORT_PENDING` 또는 `IMPORT_UNKNOWN` 사유와 서버가 지정한 다음 조치를 표시한다. 제출 미통과는 미접수이며 수락 미통과는 기존 요청이 대기 상태로 남는다. 최신 상태 조회 자체는 수락을 요청하지 않는다.
 - 제출 중에는 작업 이력·새로고침·요청 탭 전환을 막는다. Chrome에서 발급 거절 후 버전 갱신, 제출 직전 정책 미확정, 수락 직전 정책 확인 불가, 동일 요청의 재조회 후 수동 수락을 모의 응답으로 검증한다.
 
+## 활성화·재개 요청의 결과를 확인할 수 없을 때
+
+- [API-TNT-05](https://github.com/MoDuTa/backend/blob/9cbc3f0d28d5528854f376fc4f8090c16da34557/docs/tenant/Tenant_API명세서.md#L554-L588)와 [제출 구현](https://github.com/MoDuTa/backend/blob/9cbc3f0d28d5528854f376fc4f8090c16da34557/services/tenant/src/main/java/com/moduta/tenant/application/tenant/RequestActivation.java)을 대조했다. 같은 키와 같은 요청에 대해서는 확정된 201 응답이 재사용된다. 200 `NOT_PASSED`는 요청을 만들지 않으며 확정 응답으로 저장되지 않는다.
+- 응답 유실, 성공 본문 파싱 실패, `GWY_TENANT_MISMATCH` 등 처리 결과가 불분명하면 소속 지자체, 요청 종류, 원래 사유와 멱등키를 운영 준비 화면의 메모리에 유지한다. 입력을 잠그고 자동 제출하지 않는다. 기본 정보와 작업 이력, 요청 목록을 오가거나 화면 안의 새로고침을 눌러도 유지된다. 페이지를 완전히 다시 불러오거나 로그인 세션을 바꾸면 초기화되므로 요청 목록에서 상태를 먼저 확인한다.
+- 기본 정보로 복귀하거나 사용자가 동일 요청 재시도를 선택하면 API-TNT-02로 최신 상태를 조회한다. 정상 세션의 같은 소속 대표에게 해당 요청 종류와 제출 권한이 유효하고 `pendingRequest`가 명시적으로 null인 경우에만 원래 본문과 멱등키를 재전송한다. 조회 실패나 응답의 소속 불일치 시 제출을 차단한다.
+- 대기 요청이 확인되면 추가 제출 없이 해당 상세로 안내한다. 상세 조회만으로 원래 멱등키와의 일치는 증명할 수 없으므로 본인 제출 성공으로 단정하지 않는다. 대기 요청이 확인되거나 제출 응답으로 접수 또는 미통과가 확정되면 재시도 정보를 지운다.
+
 ## 검증
 
-`scripts/tests/tenants.test.cjs`는 기존 지자체 검사 4건과 신규 8건으로 역할, 소속, 입력, 멱등키, 응답과 상태를 검증한다. `scripts/tenant-browser.cjs`는 실제 Chrome과 Next 서버에서 모의 Gateway를 사용해 등록·수정·이력·발급, 모바일 사전 점검, 제출 중복 클릭, 취소, 반려, 수락 미통과와 재점검을 확인한다. 실제 Gateway·Tenant·Account 및 인프라 배포 결과는 승인된 연동 환경에서 별도 검증이 필요하다.
+`scripts/tests/tenants.test.cjs`는 기존 12건과 신규 2건으로 역할, 소속, 입력, 멱등키, 응답과 상태, 미확인 사유 복원과 재시도 조건을 검증한다. `scripts/tenant-browser.cjs`는 실제 Chrome과 Next 서버에서 모의 Gateway를 사용해 등록·수정·이력·발급, 모바일 사전 점검, 제출 중복 클릭, 취소, 반려, 수락 미통과와 재점검, 탭 전환 후 동일 본문·키 유지, 201 본문 파싱 실패, 이미 대기 중인 요청의 중복 제출 차단을 확인한다. 실제 Gateway·Tenant·Account 및 인프라 배포 결과는 승인된 연동 환경에서 별도 검증이 필요하다.

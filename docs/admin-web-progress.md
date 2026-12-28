@@ -6,7 +6,16 @@
 
 [관리자 웹 #13](https://github.com/MoDuTa/admin-web/pull/13)이 병합된 `origin/develop`의 `480393b`에서 `feat/admin-accounts-tenants-policy`를 시작했다. 기존 `admin-web-api`의 명령, 입력 폼, 표, 대화상자, 단위 검사를 업무별로 옮겼다. 보존 패치의 인증·Redis·현장 운영 구현은 적용하지 않았다. 기존 `/internal/admin/run`과 로그인 세션을 사용한다.
 
-백엔드 [develop 소스](https://github.com/MoDuTa/backend/tree/91f52d4afc81a3b493afb80d2f31aacb610817dc)에서 Account·Tenant·Policy 명세, Java Controller와 DTO, [Gateway 규칙](https://github.com/MoDuTa/backend/blob/91f52d4afc81a3b493afb80d2f31aacb610817dc/gateway/src/main/resources/routes.yaml), [공통 규격](https://github.com/MoDuTa/backend/blob/91f52d4afc81a3b493afb80d2f31aacb610817dc/docs/공통_API·DB규격.md)을 대조했다. 최종 확인 시점의 [추가 변경 2ec0d46](https://github.com/MoDuTa/backend/compare/91f52d4afc81a3b493afb80d2f31aacb610817dc...2ec0d464a40e8e8d9f8eebf0c8087fa134136f37)는 이관·알림·현장 운영·대여 범위로, 이번 59개 요청의 경로와 구현은 동일하다. [#271](https://github.com/MoDuTa/backend/issues/271)은 [#278](https://github.com/MoDuTa/backend/pull/278)로 병합됐으며 Gateway의 HTTP 200 및 `data.isValid === true` 처리가 기존 웹과 일치한다.
+백엔드 [develop 소스](https://github.com/MoDuTa/backend/tree/91f52d4afc81a3b493afb80d2f31aacb610817dc)에서 Account·Tenant·Policy 명세, Java Controller와 DTO, [Gateway 규칙](https://github.com/MoDuTa/backend/blob/91f52d4afc81a3b493afb80d2f31aacb610817dc/gateway/src/main/resources/routes.yaml), [공통 규격](https://github.com/MoDuTa/backend/blob/91f52d4afc81a3b493afb80d2f31aacb610817dc/docs/공통_API·DB규격.md)을 대조했다. 최초 PR 작성 전 [추가 변경 2ec0d46](https://github.com/MoDuTa/backend/compare/91f52d4afc81a3b493afb80d2f31aacb610817dc...2ec0d464a40e8e8d9f8eebf0c8087fa134136f37)는 이관·알림·현장 운영·대여 범위로, 이번 59개 요청의 경로와 구현은 동일하다. [#271](https://github.com/MoDuTa/backend/issues/271)은 [#278](https://github.com/MoDuTa/backend/pull/278)로 병합됐으며 Gateway의 HTTP 200 및 `data.isValid === true` 처리가 기존 웹과 일치한다.
+
+### PR #15 리뷰 반영
+
+[종합 리뷰](https://github.com/MoDuTa/admin-web/pull/15#pullrequestreview-6527194046)의 인라인 4건과 구조 관련 의견 1건을 확인했다. 기준 커밋 `655ab59`의 Chrome 검사에서 계정 응답 손상 후 결과 확인 불가, 이력 탭 전환 후 재시도 버튼 소실, 검토 충돌 후 후속 입력 소실을 재현했다.
+
+- [계정](pr2-account.md#미확인-요청-복구)에서 HTTP 200·201 해석 실패와 응답 소속 불일치를 확정 거절과 구분한다. 로그인 계정·역할·소속별로 복구 기록을 분리한다. 미확인 요청은 다시 로그인한 뒤에도 조회하며 미접수 확인 후 같은 입력과 번호로만 수동 재제출한다.
+- [활성화·재개](pr2-tenant.md)에서 요청 사유와 멱등키를 상위 화면에 둔다. 이력에서 돌아오거나 재시도할 때 최신 소속과 대기 요청을 대조한다. 별도의 정책 차수 판정은 추가하지 않았다.
+- [약관과 운영 정책](pr2-policy.md) 검토 충돌이 나도 원문과 시행 시각을 유지한다. 신규 예약과 기존 예약을 구분하고 검토한 결과를 저장 응답에 순서와 무관하게 하나씩 대조한다. 불일치 시 완료 표시를 막고 목록과 상세에서 재확인을 안내한다.
+- [백엔드 develop](https://github.com/MoDuTa/backend/tree/9cbc3f0d28d5528854f376fc4f8090c16da34557)에서 59개 업무 명령의 컨트롤러 20개와 Gateway 경로 규칙이 기존 대조본과 일치했다. [정책 #301](https://github.com/MoDuTa/backend/pull/301)의 지자체 종료 처리는 검토·저장 계약을 바꾸지 않았다. 이후 [6ab92b3](https://github.com/MoDuTa/backend/commit/6ab92b3db97a1c988abbaf99cdbca5c88f5907a5)의 시뮬레이터 변경은 이번 범위에 영향이 없다. #242·#259는 열려 있다. 실제 서비스 통합과 복구 기록 보관 기간은 별도 확인한다.
 
 ### 업무 명령 대조
 
@@ -59,10 +68,10 @@ Node.js 22.24.0과 잠금 파일로 설치한 격리된 복사본에서 검사�
 | 검사 | 결과 |
 |---|---|
 | ESLint, TypeScript, Next.js 프로덕션 빌드 | 통과. 브라우저 정적 파일에서 내부 Gateway 주소와 서버 전용 설정 표식 미검출 |
-| 단위 테스트 | 158건 통과. 기존 117건, 계정 13건, 지자체 12건, 정책 12건, 공통 업무 4건 |
-| 인증·플랫폼·작업 공간·CI 정책 | 각각 19·30·30·33건 통과. 단위 포함 총 270건 |
-| 실제 Chrome + Next 서버 + 로컬 모의 Gateway | 단일 서버 및 Redis 공유 두 서버 모두 통과. 7개 역할, 390px·데스크톱, 조회·상세·커서, 오류·재시도, 다른 소속 차단, 중복 제출, 기사 수정, 지자체 등록·수정·대표 발급, 활성화 점검·제출·취소·반려·재점검·수락, 약관·요금·이용권 검토와 저장 확인 |
-| 격리된 Redis 7.2.16 | ACL, 세션 암호화·절대 만료, 동시 갱신, 장애와 프로세스 종료, 로그아웃 복구 통과 |
+| 단위 테스트 | 169건 통과. 기존 158건과 계정·오류 복구 5건, 지자체 2건, 정책 4건 |
+| 인증·플랫폼·작업 공간·CI 정책 | 각각 19·30·30·33건 통과. 기존 270건과 신규 11건을 합쳐 총 281건 |
+| 실제 Chrome + Next 서버 + 로컬 모의 Gateway | 단일 서버 및 Redis 공유 두 서버 모두 통과. 7개 역할, 390px·데스크톱, 조회·상세·커서, 오류·재시도, 다른 소속 차단, 중복 제출, 기사 수정, 지자체 등록·수정·대표 발급, 활성화 점검·제출·취소·반려·재점검·수락, 약관·요금·이용권 검토와 저장 확인. 미확인 계정 요청의 창 닫기·재로그인·동일 역할의 다른 계정 격리·같은 원문 재제출, 활성화 탭 복원과 접수 중복 차단, 정책 충돌 후 원문·시각 유지 및 저장 불일치도 검사했다. |
+| 격리된 Redis 7.2.16 | ACL, 세션 암호화·절대 만료, 동시 갱신, 장애와 프로세스 종료, 로그아웃 복구 통과. 별도 업무 기록의 암호화, 절대 기한, 재로그인, 중복 차단과 확인 후 정리도 검사했다. |
 | `PREPARE_ECR=false` + `python3 -B ci/images.py` | Linux amd64 프로덕션 이미지의 standalone 실행, 비루트 node 사용자, `GET /` HTTP 200과 OCI 무결성 검사 통과. 로컬 이미지에 검사 시작 시점의 HEAD를 표시했다. |
 | 변경 검사 | `git diff --check` 및 새 파일 공백 검사 통과. 패키지·잠금 파일은 그대로 유지했다. `npm ci`가 보고한 기존 의존성 취약점 7건은 별도 검토 대상이다. |
 

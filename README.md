@@ -30,7 +30,7 @@ npm run dev
 | `ADMIN_SESSION_REDIS_USERNAME` | 로컬 URL과 혼용 금지 | 전용 ACL 사용자 필수. default 사용 금지 |
 | `ADMIN_SESSION_REDIS_PASSWORD`, `ADMIN_SESSION_ENCRYPTION_KEY` | 로컬 Redis도 암호화 키 필요 | Vault `moduta/demo/admin-web.central`에서 Secret으로 각각 주입. 두 Pod 동일 값 |
 
-브라우저의 인증·업무 요청은 같은 출처의 `POST /internal/admin/{login,logout,session,password,run,ready}`로 보냅니다. Next가 Gateway 경로에 `/api`를 한 번 붙입니다. ACC-11은 보호 요청의 401 `GWY_TOKEN_EXPIRED`에만 서버가 실행합니다. 최초 변경 후 `/ready`에서 현재 소속의 `GET /api/admin/tenant/tenants/{tenantId}`를 즉시 확인하고 403 `GWY_READY_CHECK_PENDING`이면 약 10초 후 다시 확인합니다. 같은 소속 200에서 기존 세션을 유지합니다. 이 경로와 로그인·세션 응답은 캐시하지 않습니다.
+브라우저의 인증·업무 요청은 같은 출처의 `POST /internal/admin/{login,logout,session,password,run,ready,staff-recovery}`로 보냅니다. Next가 Gateway 경로에 `/api`를 한 번 붙입니다. ACC-11은 보호 요청의 401 `GWY_TOKEN_EXPIRED`에만 서버가 실행합니다. 최초 변경 후 `/ready`에서 현재 소속의 `GET /api/admin/tenant/tenants/{tenantId}`를 즉시 확인하고 403 `GWY_READY_CHECK_PENDING`이면 약 10초 후 다시 확인합니다. 같은 소속 200에서 기존 세션을 유지합니다. 이 경로와 로그인·세션 응답은 캐시하지 않습니다.
 
 배포 Redis 연결에는 TLS 1.2 이상과 서버 인증서·호스트 이름 검증을 사용합니다. [확정한 명령 권한](https://github.com/MoDuTa/backend/issues/212)은 `on ~admin-web:* -@all +get +set +del +eval`입니다. AES-256-GCM 키는 독립적인 32바이트 난수의 표준 Base64 44자로, 패딩을 포함하고 줄바꿈을 제외합니다. 두 Pod가 동시에 같은 버전을 사용해야 합니다. 키 변경 및 이전 키 영역에서 전환할 때 재로그인을 안내합니다. 토큰·비밀번호·키를 로그나 저장소에 넣지 마세요. 세션과 갱신 잠금은 한 키에서 절대 만료와 30초 갱신 기한을 지킵니다. Redis 장애는 이용을 차단합니다. 메모리 세션은 로컬 모드를 명시하고 Redis 설정이 없을 때만 사용합니다.
 
@@ -65,6 +65,13 @@ npm run dev
 | 플랫폼 약관, 지자체 원문·요금·운영시간, 이용권 상품 | `/national/terms`, `/seoul/policies`, `/seoul/policies?view=products` | [Policy](docs/pr2-policy.md) |
 
 업무 화면은 정상 로그인 후 역할에 따라 표시됩니다. `/seoul`은 기존 화면 주소이며 실제 지자체는 세션에서 결정됩니다. 로그인한 이용자의 업무 권한과 입력을 확인한 다음 등록된 59개 명령만 `POST /internal/admin/run`에서 전달합니다. 변경 요청은 실제 서버에 반영될 수 있으므로 연동 검사에는 허가된 로컬 테스트 데이터만 사용하세요.
+
+### 처리 결과를 확인할 수 없을 때
+
+- 성공 응답을 해석하지 못하거나 응답 전달이 끊겼을 때, 또는 `GWY_TENANT_MISMATCH`로 응답이 차단됐을 때 자동으로 다시 제출하지 않습니다. 소속이 다른 응답은 계속 차단합니다. 입력 오류와 명시적인 업무 거절은 사유를 확인하고 수정합니다.
+- 계정 발급·교체·재발급은 대화상자에서 **처리 결과 확인**을 누릅니다. 창을 닫거나 다시 로그인한 경우 해당 목록의 **미확인 요청 확인**에서 이어갑니다. 같은 관리자·역할·소속만 조회할 수 있습니다. Account가 미접수를 확인한 경우에만 같은 번호로 처음과 동일한 입력을 제출합니다. [결과 확인과 제한](docs/pr2-account.md#미확인-요청-복구)
+- 활성화·재개 신청은 이력 탭에서 돌아오거나 화면 안에서 새로고침해도 미확인 요청의 사유와 키를 유지합니다. 재시도 전 소속과 대기 요청을 다시 확인합니다. 브라우저 문서를 새로 불러온 경우에는 요청 목록부터 확인하세요.
+- 약관·정책 검토에 충돌이 있어도 후속 예약 원문과 시각을 유지합니다. 저장 결과가 검토한 예약과 다르면 완료로 표시하지 않습니다. 목록과 버전 상세에서 반영 여부를 확인하세요.
 
 `npm run test:browser`는 업무·인증용 모의 Gateway와 임시 Next 서버를 실행합니다. 이 검사는 실제 백엔드에 데이터를 등록하지 않습니다. 조회 실패·재시도, 소속 차단, 계정·지자체 발급, 활성화 신청과 처리, 약관·운영 정책·상품 검토 및 저장까지 확인합니다.
 
