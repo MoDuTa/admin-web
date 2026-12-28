@@ -4,6 +4,7 @@ if (process.env.ISOLATED_REDIS_TEST !== "yes") throw Error("Use scripts/check-se
 const { fork } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const { once } = require("node:events");
+const net = require("node:net");
 const { setTimeout: delay } = require("node:timers/promises");
 const { X509Certificate } = require("node:crypto");
 const tls = require("node:tls");
@@ -17,23 +18,27 @@ process.env = {
   ADMIN_SESSION_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
 };
 require("./tests/load.cjs");
-const { login, authorized, logout, current, refreshLockMs } = require("../src/lib/admin/session.ts");
+const { login, authorized, logout, localProfile: current, refreshLockMs } = require("../src/lib/admin/session.ts");
 const { remove, snapshot } = require("../src/lib/admin/session-store.ts");
-let control;
+let control, authCalls = 0;
 const names = new Set();
 const send = Redis.prototype.sendCommand;
 Redis.prototype.sendCommand = function(command, ...rest) {
-  if (this !== control) names.add(command.name.toUpperCase());
+  if (this !== control) {
+    names.add(command.name.toUpperCase());
+    if (command.name.toUpperCase() === "AUTH") authCalls++;
+  }
   return send.call(this, command, ...rest);
 };
 const ensure = (ok, step) => { if (!ok) throw Error("test: " + step); };
 const key = id => "admin-web:session:" + createHash("sha256").update(id).digest("hex");
 const check = (s) => authorized(s.id, s.profile.context, { method:"GET", path:"/admin/tenant/tenants/002" });
-const expectError = async (promise, status) => {
-  const outcome = await promise.then(() => 200, e => e.status);
-  ensure(outcome === status, "expected " + status + " got " + outcome);
+const expectError = async (promise, status, code) => {
+  const outcome = await promise.then(() => ({ status:200 }), e => e);
+  ensure(outcome.status === status, "expected " + status + " got " + outcome.status);
+  if (code) ensure(outcome.code === code, "expected " + code);
 };
-let expires, refreshCalls = 0, loginCalls = 0, onRefresh;
+let expires, refreshCalls = 0, loginCalls = 0, logoutCalls = 0, onRefresh;
 const signIn = async (duration = 120000) => {
   expires = Date.now() + duration;
   return login("", { loginId: "tester", password: "fixture" });
@@ -46,7 +51,7 @@ function tokens(version) {
 }
 global.fetch = async (url, options) => {
   if (url.endsWith("/logins/admin")) { loginCalls++; return Response.json({ data:tokens(1) }); }
-  if (url.endsWith("/logouts")) return Response.json({ data:{ result:"ENDED" } });
+  if (url.endsWith("/logouts")) { logoutCalls++; return Response.json({ data:{ result:"ENDED" } }); }
   if (url.endsWith("/token-refreshes")) {
     refreshCalls++;
     await onRefresh();
@@ -79,6 +84,56 @@ async function claim(session) {
     for (const name of result.names) names.add(name);
   }};
 }
+// Only the first socket loses replies. Commands still reach the real Redis,
+// and the server, new sockets and control connection all remain healthy.
+async function silentConnection() {
+  let connections = 0, dropReplies, closed = false;
+  const proxy = net.createServer(client => {
+    const upstream = net.createConnection(6379, "127.0.0.1");
+    client.on("error", () => client.destroy()).once("close", () => upstream.destroy());
+    upstream.on("error", () => upstream.destroy()).once("close", () => client.destroy());
+    client.pipe(upstream).pipe(client);
+    if (++connections === 1) {
+      client.once("close", () => { closed = true; });
+      dropReplies = () => { upstream.unpipe(client); upstream.resume(); };
+    }
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  const originalEndpoint = process.env.ADMIN_SESSION_REDIS_URL;
+  const endpoint = new URL(originalEndpoint);
+  endpoint.port = String(proxy.address().port);
+  process.env.ADMIN_SESSION_REDIS_URL = endpoint.href;
+  try {
+    const good = await signIn(), lost = await signIn();
+    const saved = await control.get(key(lost.id));
+    await delay(5300);
+    ensure((await current(good.id))?.context === good.profile.context && !closed &&
+      connections === 1 && authCalls === 1, "idle socket recycled");
+    dropReplies();
+    const start = performance.now();
+    const blocked = [current(good.id), check(good), logout(good.id, good.profile.context), remove(lost.id)];
+    await Promise.all(blocked.map(call => expectError(call, 503, "ADMIN_SESSION_STORE")));
+    const failed = Math.round(performance.now() - start);
+    ensure(!await control.exists(key(lost.id)), "lost DEL did not reach Redis");
+    // A replay on reconnect would delete this restored session.
+    await control.set(key(lost.id), saved, "PXAT", lost.profile.expiresAt);
+    while (!closed && performance.now() - start < 8500) await delay(20);
+    ensure(closed, "silent socket not discarded after 8500 ms");
+    const profiles = await Promise.all(Array.from({length:16}, () => current(good.id)));
+    const recovered = Math.round(performance.now() - start);
+    ensure(profiles.every(profile => profile?.context === good.profile.context) &&
+      connections === 2 && authCalls === 2, "shared reconnect and AUTH");
+    ensure((await current(lost.id))?.context === lost.profile.context, "DEL replayed");
+    ensure(refreshCalls === 0 && logoutCalls === 0, "Account operation during Redis failure");
+    await Promise.all([remove(good.id), remove(lost.id)]);
+    console.log("PASS idle socket retained, silent socket 503 in", failed,
+      "ms, 16 reads recovered in", recovered, "ms, one new AUTH, no replay");
+  } finally {
+    proxy.close();
+    process.env.ADMIN_SESSION_REDIS_URL = originalEndpoint;
+  }
+}
 async function run() {
   const ca = tls.getCACertificates ? tls.getCACertificates("default") : tls.rootCertificates;
   const roots = ca.map(pem => new X509Certificate(pem).subject.match(/CN=Amazon Root CA [1-4]$/)?.[0]).filter(Boolean);
@@ -92,6 +147,7 @@ async function run() {
     ensure(denied, "deny " + cmd[0]);
   }
   console.log("PASS ACL DRYRUN denies SCAN KEYS MULTI SUBSCRIBE PUBLISH foreign GET");
+  await silentConnection();
   const a = await signIn(), b = await signIn();
   const raw = await control.get(key(a.id));
   ensure(raw && !raw.includes("fixture-") && !raw.includes(a.id) && !raw.includes("tenantId") &&
@@ -124,7 +180,7 @@ async function run() {
   await follower;
   ensure(refreshCalls === 0 && await control.pexpiretime(key(same.id)) === same.profile.expiresAt, "single refresh");
   await logout(same.id, same.profile.context);
-  ensure(!await current(same.id), "logout");
+  ensure(!await current(same.id) && logoutCalls === 1, "single logout");
   console.log("PASS independent processes, one ACC-11, waiter resumed, absolute deadline restored, logout");
 
   const lost = await signIn();
@@ -150,7 +206,7 @@ async function run() {
   await blocked.release(503);
   await expectError(current(outage.id),503);
   const before = loginCalls;
-  await expectError(signIn(),503);
+  await expectError(signIn(),503,"ADMIN_SESSION_CONFIG");
   ensure(before === loginCalls, "login sent during outage");
   await control.acl("SETUSER", user, "on");
   await delay(100);

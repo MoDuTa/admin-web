@@ -2,7 +2,7 @@
 require("./load.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { login, authorized, logout, change, current, sessionProfile } = require("../../src/lib/admin/session.ts");
+const { login, authorized, logout, change, localProfile: current, sessionProfile } = require("../../src/lib/admin/session.ts");
 const { home } = require("../../src/lib/admin/access.ts");
 for (const name of Object.keys(process.env)) if (name.startsWith("ADMIN_SESSION_")) delete process.env[name];
 process.env.ADMIN_WEB_LOCAL_MODE="true";
@@ -92,11 +92,11 @@ test("응답에 타 지자체 식별자가 섞이면 목록 전체를 차단",as
   const {id,profile}=await login("",input);
   for(let i=0;i<2;i++) await assert.rejects(authorized(id,profile.context,api),{status:403});
 });
-test("ACC-12 access 만료 시 refresh 한 개만 보내고 NOT_CURRENT 수용",async t=>{
+test("ACC-12 access 만료 시 refresh 한 개만 보내고 NOT_CURRENT는 종료 미확인",async t=>{
   const calls=mock(t,normal,{result:"NOT_CURRENT"});
   const {id,profile}=await login("",input);
   t.mock.method(Date,"now",()=>Date.parse(normal.accessExpiresAt)+1);
-  await logout(id,profile.context);
+  await assert.rejects(logout(id,profile.context), {status:502,code:"ADMIN_LOGOUT_UNCONFIRMED"});
   assert.deepEqual(calls[1].body,{refreshToken:"refresh"});
   assert.equal(await current(id),undefined);
 });
@@ -123,13 +123,15 @@ test("인증 요청이 네트워크 오류로 실패하면 성공 처리하지 �
 });
 
 test("시계상 Access 만료와 세션 확인만으로 ACC-11을 호출하지 않음",async t=>{
-  const calls=mock(t,normal,[]);
+  const calls=mock(t,normal,{valid:true},[]);
   const {id,profile}=await login("",input);
   t.mock.method(Date,"now",()=>Date.parse(normal.accessExpiresAt)+1);
   assert.deepEqual(await sessionProfile(id,profile.context),profile);
   await authorized(id,profile.context,api);
-  assert.equal(calls.length,2);
+  assert.equal(calls.length,3);
+  assert.equal(calls[1].url, "http://127.0.0.1:8080/api/me/gateway/sessions/current");
   assert.equal(calls[1].headers.get("Authorization"),"Bearer access");
+  assert.equal(calls[2].headers.get("Authorization"),"Bearer access");
 });
 test("401 외의 만료 코드, 일반 403, 503은 ACC-11을 호출하지 않음", async t=>{
   const cases=[[403,"GWY_TOKEN_EXPIRED"],[403,"GWY_READY_CHECK_PENDING"],[503,"GWY_UPSTREAM_UNAVAILABLE"]];

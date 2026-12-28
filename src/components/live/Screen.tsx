@@ -30,6 +30,7 @@ function Start({ profile }: { profile: Profile }) {
 
 export async function Screen({ path, search }: { path: string; search?: PlatformSearch }) {
   const profile = await requireProfile();
+  if (!("roleCode" in profile)) return profile;
   if (path.split("/")[1] !== home(profile).slice(1)) redirect(home(profile));
   const menu = menusFor(profile).find(entry => entry.path === path);
   if (!menu) notFound();

@@ -3,14 +3,15 @@ import { setTimeout as delay } from "node:timers/promises";
 import { object, roles, validPassword, validTenant, type Role } from "./access";
 import { tenantSafe } from "./commands";
 import { ApiError, forbidden, gateway, invalid, malformed, type RequestSpec } from "./gateway";
-import { checkSessionConfig, snapshot, remove, replace, type Session } from "./session-store";
+import { sessionContext } from "./session-cookie";
+import { checkSessionConfig, snapshot, remove, replace, type Session, type Snapshot } from "./session-store";
 
-export const cookie = "moduta-admin";
 // One 15s Gateway request plus Redis claim/read/finalize and scheduling margin.
 // The lock is embedded in the session and can never outlive its absolute expiry.
 export const refreshLockMs = 30_000;
 
-export async function current(id: string) {
+// Routing metadata only. Never use this to grant access to protected pages.
+export async function localProfile(id: string) {
   return (await snapshot(id))?.value.profile;
 }
 
@@ -28,7 +29,7 @@ function readTokens(value: unknown) {
   return { tokens: { access: accessToken, refresh: refreshToken, until }, expiresAt, sessionType } as const;
 }
 
-function create(value: unknown): Session {
+function create(value: unknown, id: string): Session {
   const { tokens, expiresAt, sessionType } = readTokens(value);
   if (!object(value)) malformed();
   const { roleCode, isChangeRequired, isReadyPending } = value;
@@ -39,10 +40,10 @@ function create(value: unknown): Session {
       isChangeRequired !== (sessionType === "FIRST_CHANGE_RESTRICTED") ||
       isReadyPending !== (sessionType === "READY_CHECK_PENDING") ||
       (isReadyPending && roleCode !== "TENANT_MASTER")) malformed();
-  return { tokens, profile: { context: randomUUID(), roleCode: roleCode as Role, sessionType, tenantId, expiresAt } };
+  return { tokens, profile: { context: sessionContext(id), roleCode: roleCode as Role, sessionType, tenantId, expiresAt } };
 }
 
-async function install(previous: string, session: Session, id = randomBytes(32).toString("base64url")) {
+async function install(previous: string, session: Session, id: string) {
   await remove(previous);
   if (!await replace(id, null, session)) expired();
   return { id, profile: session.profile };
@@ -57,7 +58,7 @@ export async function login(previous: string, input: Record<string, unknown>, vi
   // Check store availability before replacing the current Account login.
   if (await snapshot(id)) throw new ApiError(503, "ADMIN_SESSION_STORE");
   const result = await gateway({ path: "/account/logins/admin", method: "POST", body: { loginId, password }, viewer });
-  return install(previous, create(result.data), id);
+  return install(previous, create(result.data, id), id);
 }
 
 async function requireSession(id: string, context: unknown) {
@@ -101,21 +102,83 @@ async function rotate(id: string, context: unknown, old: Session["tokens"]) {
       // A lost Redis reply can follow a committed token swap. Delete only the
       // uncommitted claim and never replay ACC-11 with the previous token.
       await replace(id, claimed, null);
-      if (error instanceof ApiError && error.code === "ADMIN_SESSION_STORE") throw error;
+      if (error instanceof ApiError && ["ADMIN_SESSION_STORE", "ADMIN_SESSION_CONFIG"].includes(error.code)) throw error;
       expired();
     }
   }
 }
 
-// A page check never consumes the single-use refresh token.
+// Proposed Gateway #271 contract. A successful check never promotes a restricted
+// session, modifies tokens or extends the absolute deadline.
+const validation = { path: "/me/gateway/sessions/current", method: "GET" } as const;
+const inFlight = new Map<string, Promise<Session["profile"]>>();
+
 export async function sessionProfile(id: string, context: unknown) {
-  return (await requireSession(id, context)).value.profile;
+  const { value } = await requireSession(id, context);
+  if ((value.changingUntil ?? 0) > Date.now()) throw new ApiError(409, "ADMIN_BUSY");
+  // This state can render only the waiting screen. TNT-02 performs the
+  // authenticated check and is the sole way out of the waiting state.
+  if (value.profile.sessionType === "READY_CHECK_PENDING") return value.profile;
+  const key = id + ":" + value.profile.context;
+  const pending = inFlight.get(key);
+  if (pending) return pending;
+  const check = validate(id, value.profile.context);
+  inFlight.set(key, check);
+  try { return await check; }
+  finally { inFlight.delete(key); }
 }
 
-async function request(id: string, context: unknown, spec: RequestSpec, probe: boolean) {
+// All protected requests use the same single retry budget and Redis claim.
+// A late failure may discard only the version which actually failed.
+async function handleUnauthorized(error: ApiError, attempt: number, id: string, before: Snapshot) {
+  if (error.status !== 401 || error.code === "ADMIN_EXPIRED") throw error;
+  if (attempt === 0 && error.code === "GWY_TOKEN_EXPIRED") {
+    return rotate(id, before.value.profile.context, before.value.tokens);
+  }
+  if (!["GWY_SESSION_ENDED", "GWY_AUTH_REQUIRED", "GWY_TOKEN_EXPIRED"].includes(error.code)) malformed();
+  if (!await replace(id, before, null) && await snapshot(id)) throw new ApiError(409, "ADMIN_BUSY");
+  if (error.code === "GWY_AUTH_REQUIRED" || error.code === "GWY_SESSION_ENDED") throw new ApiError(401, error.code);
+  expired();
+}
+
+async function validate(id: string, context: string) {
   for (let attempt = 0; ; attempt++) {
-    const { value: { profile, tokens } } = await available(id, context);
-    if (probe) {
+    const before = await available(id, context);
+    const { profile, tokens, changingUntil } = before.value;
+    if ((changingUntil ?? 0) > Date.now()) throw new ApiError(409, "ADMIN_BUSY");
+    let result;
+    try {
+      result = await gateway(validation, tokens.access);
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      const latest = await requireSession(id, context);
+      if (latest.raw !== before.raw && (error.code !== "GWY_TOKEN_EXPIRED" || latest.value.changingUntil))
+        throw new ApiError(409, "ADMIN_BUSY");
+      if (error.status === 403) {
+        const type = error.code === "GWY_PASSWORD_CHANGE_REQUIRED" ? "FIRST_CHANGE_RESTRICTED"
+          : error.code === "GWY_READY_CHECK_PENDING" && profile.roleCode === "TENANT_MASTER"
+            ? "READY_CHECK_PENDING" : null;
+        if (!type) throw error;
+        if (profile.sessionType === type) return profile;
+        const restricted = { ...profile, sessionType: type } satisfies Session["profile"];
+        if (!await replace(id, before, { ...before.value, profile: restricted }))
+          throw new ApiError(409, "ADMIN_BUSY");
+        return restricted;
+      }
+      await handleUnauthorized(error, attempt, id, before);
+      continue;
+    }
+    if (result.httpStatus !== 200 || !object(result.data) || result.data.valid !== true) malformed();
+    if ((await requireSession(id, context)).raw !== before.raw) throw new ApiError(409, "ADMIN_BUSY");
+    return profile;
+  }
+}
+
+async function request(id: string, context: unknown, spec: RequestSpec, mode: "work" | "ready") {
+  for (let attempt = 0; ; attempt++) {
+    const before = await available(id, context);
+    const { profile, tokens } = before.value;
+    if (mode === "ready") {
       if (profile.roleCode !== "TENANT_MASTER" || profile.sessionType !== "READY_CHECK_PENDING" ||
           spec.path !== "/admin/tenant/tenants/" + profile.tenantId || spec.method !== "GET") forbidden();
     } else if (profile.sessionType !== (spec.path === "/me/account/password" ? "FIRST_CHANGE_RESTRICTED" : "NORMAL")) {
@@ -130,22 +193,13 @@ async function request(id: string, context: unknown, spec: RequestSpec, probe: b
       return result;
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
-      if (error.code === "GWY_SESSION_ENDED") {
-        await remove(id);
-        expired();
-      }
-      if (error.status !== 401) throw error;
-      if (attempt || error.code !== "GWY_TOKEN_EXPIRED") {
-        await remove(id);
-        expired();
-      }
-      await rotate(id, context, tokens);
+      await handleUnauthorized(error, attempt, id, before);
     }
   }
 }
 
 export function authorized(id: string, context: unknown, spec: RequestSpec) {
-  return request(id, context, spec, false);
+  return request(id, context, spec, "work");
 }
 
 // Never accept a tenant, a command or an arbitrary path from the waiting screen.
@@ -158,11 +212,11 @@ export async function checkReady(id: string, context: unknown) {
   try {
     const result = await request(id, context, {
       path: "/admin/tenant/tenants/" + tenant, method: "GET", filterTenant: tenant,
-    }, true);
+    }, "ready");
     if (result.httpStatus !== 200 || !object(result.data) || result.data.tenantId !== tenant) malformed();
   } catch (error) {
     if (error instanceof ApiError && error.code === "ADMIN_FORBIDDEN") {
-      const latest = await sessionProfile(id, context);
+      const latest = (await requireSession(id, context)).value.profile;
       if (latest.sessionType === "NORMAL" && latest.tenantId === tenant && latest.roleCode === profile.roleCode)
         return { ready: true };
     }
@@ -200,7 +254,8 @@ export async function change(id: string, input: Record<string, unknown>) {
       malformed();
     }
     changed = true;
-    const next = create(data.session);
+    const successor = randomBytes(32).toString("base64url");
+    const next = create(data.session, successor);
     if (next.profile.roleCode !== session.profile.roleCode || next.profile.tenantId !== session.profile.tenantId ||
         next.profile.sessionType === "FIRST_CHANGE_RESTRICTED") malformed();
 
@@ -210,7 +265,7 @@ export async function change(id: string, input: Record<string, unknown>) {
     // cookie is installed. Accept that context only for this direct successor.
     const until = Math.min(session.profile.expiresAt, Date.now() + 60_000);
     next.previousLogout = { context: session.profile.context, until };
-    const installed = await install("", next);
+    const installed = await install("", next, successor);
     let published = false;
     try {
       for (;;) {
@@ -223,8 +278,8 @@ export async function change(id: string, input: Record<string, unknown>) {
         };
         if (!await replace(id, latest, receipt)) continue;
         published = true;
-        if (latest.value.logoutRequested) expired();
-        return installed;
+        if (latest.value.logoutRequested) throw new ApiError(401, "ADMIN_SIGNED_OUT");
+        return { ...installed, previousUntil: until };
       }
     } finally {
       if (!published) await logout(installed.id, installed.profile.context);
@@ -235,13 +290,6 @@ export async function change(id: string, input: Record<string, unknown>) {
       await replace(id, latest, changed ? null : { ...latest.value, changingUntil: undefined });
     throw error;
   }
-}
-
-// Called only with the HttpOnly, logout-path-only recovery cookie.
-export async function retryLogout(id: string) {
-  const previous = await snapshot(id, true);
-  if (!previous) throw new ApiError(502, "ADMIN_LOGOUT_UNCONFIRMED");
-  return logout(id, previous.value.profile.context);
 }
 
 export async function logout(id: string, context: unknown) {
@@ -270,15 +318,23 @@ export async function logout(id: string, context: unknown) {
     }
     if (await replace(id, record, null)) break;
   }
+  // CAS above consumed this exact credential generation. No other Pod can
+  // refresh it or reuse a recovery ticket to submit a second logout.
   const { access, refresh, until } = record.value.tokens;
-  const body = until > Date.now() ? { accessToken: access } : { refreshToken: refresh };
-  for (let attempt = 0; ; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (Date.now() >= record.value.profile.expiresAt) break;
+    const useAccess = until > Date.now();
+    const body = useAccess ? { accessToken: access } : { refreshToken: refresh };
     try {
-      const { data } = await gateway({ path: "/account/logouts", method: "POST", body });
-      if (!object(data) || (data.result !== "ENDED" && data.result !== "NOT_CURRENT")) malformed();
-      return;
+      const { data, httpStatus } = await gateway({ path: "/account/logouts", method: "POST", body });
+      if (httpStatus !== 200 || !object(data)) malformed();
+      if (data.result === "ENDED") return;
+      // F-ACC-05 A1: Account may have checked expiry after we sent Access.
+      if (data.result === "NOT_CURRENT" && useAccess && Date.now() >= until) continue;
+      break;
     } catch (error) {
-      if (attempt || !(error instanceof ApiError) || error.status < 500) throw error;
+      if (attempt || !(error instanceof ApiError) || error.status < 500 || error.code === "ADMIN_RESPONSE") throw error;
     }
   }
+  throw new ApiError(502, "ADMIN_LOGOUT_UNCONFIRMED");
 }

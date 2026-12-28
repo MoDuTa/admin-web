@@ -5,6 +5,8 @@ const { once } = require("node:events");
 const { spawn } = require("node:child_process");
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright-core");
+const { currentPath, isSession, redisProxy, sessionGateway, checkSessions } = require("./session-browser.cjs");
+const mock = sessionGateway();
 const host = "127.0.0.1";
 const calls = [];
 let refresh = 0;
@@ -28,7 +30,7 @@ function rendezvous(parties) {
   };
 }
 function session(first, roleCode = "TENANT_GENERAL") {
-  return { accessToken:"access-credential", refreshToken:"refresh-credential",
+  return { accessToken:first ? "first-credential" : "access-credential", refreshToken:"refresh-credential",
     accessExpiresAt:new Date(Date.now()+600000).toISOString(), sessionAbsoluteExpiresAt:absolute,
     sessionType:first ? "FIRST_CHANGE_RESTRICTED":"NORMAL",roleCode,
     tenantId:roleCode.startsWith("TENANT") ? "007":null, isChangeRequired:first, isReadyPending:false };
@@ -79,24 +81,22 @@ const gateway = http.createServer(async (req, res) => {
   const body = raw && JSON.parse(raw);
   calls.push([req.method,req.url]);
   function send(json,status=200) {
-    res.writeHead(status, {"content-type":"application/json"});
+    res.writeHead(status, {"content-type":"application/json","cache-control":"no-store"});
     res.end(JSON.stringify(json));
   }
   const path = req.url.split("?")[0];
+  if (await mock.handle(req, res, body, send, session)) return;
   if(path === tenantDetail) return probe(req, send);
   if(path === "/api/account/logins/admin") {
     if(body.loginId === "pending") return send({data:pendingSession()});
     if(body.loginId === "first") return send({data:session(true,"TENANT_MASTER")});
-    if(body.loginId === "central") return send({data:session(false,"CENTRAL_GENERAL")});
-    if(body.loginId === "account") return send({data:session(false,"ACCOUNT_OPERATOR")});
-    if(body.loginId === "billing") return send({data:session(false,"BILLING_OPERATOR")});
-    if(body.loginId === "master") return send({data:session(false,"CENTRAL_MASTER")});
-    if(body.loginId === "general") return send({data:session(false)});
-    if(body.loginId === "operator") return send({data:session(false,"ROOT")});
     return send({code:"ACC_LOGIN_FAILED"},401);
   }
-  if(path === "/api/me/account/password" && req.method==="PUT" && req.headers.authorization==="Bearer access-credential"
-      && body.currentPassword==="Temp!123" && body.newPassword==="Another!123") return send({data:{result:"CHANGED",session:pendingSession()}});
+  if(path === "/api/me/account/password" && req.method==="PUT" && req.headers.authorization==="Bearer first-credential"
+      && body.currentPassword==="Temp!123" && body.newPassword==="Another!123") {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    return send({data:{result:"CHANGED",session:pendingSession()}});
+  }
   if(path === "/api/account/logouts" && body.accessToken) return send({data:{result:"ENDED"}});
   if(path === "/api/account/token-refreshes" && body.refreshToken==="refresh-credential"){
     refresh++;
@@ -111,13 +111,13 @@ async function listen(server) {
   return server.address().port;
 }
 
-async function startServer(gatewayPort, servers, preview = false) {
+async function startServer(gatewayPort, servers, redisUrl, preview = false) {
   const socket = http.createServer();
   const port = await listen(socket);
   socket.close();
   const origin = "http://"+host+":"+port;
   const server = spawn(process.execPath, [".next/standalone/server.js"],
-    { env:{...process.env, ADMIN_SESSION_REDIS_URL:testRedis, PORT:String(port), HOSTNAME:host, ADMIN_WEB_ORIGIN:origin, MODUTA_GATEWAY_URL:"http://"+host+":"+gatewayPort,
+    { env:{...process.env, ADMIN_SESSION_REDIS_URL:redisUrl, PORT:String(port), HOSTNAME:host, ADMIN_WEB_ORIGIN:origin, MODUTA_GATEWAY_URL:"http://"+host+":"+gatewayPort,
         ADMIN_WEB_LOCAL_MODE:"true", ADMIN_SESSION_ENCRYPTION_KEY:Buffer.alloc(32, 7).toString("base64"),
         ADMIN_PLATFORM_PREVIEW: String(preview), TRUST_CLOUDFRONT_VIEWER_ADDRESS:"false"}, stdio:"inherit" });
   servers.push(server);
@@ -134,6 +134,7 @@ async function checkRotation(browser, origin, peer, errors) {
   const context = await browser.newContext();
   const stale = await browser.newContext();
   const origins = peer ? [origin, peer] : [origin];
+  const beforeChecks = mock.checks;
   try {
     const login = await context.request.post(origin+"/internal/admin/login", {
       headers: { Origin:origin, "X-Admin-Web":"1" },
@@ -156,6 +157,7 @@ async function checkRotation(browser, origin, peer, errors) {
       assert.equal(result.status(), 200);
       assert.deepEqual(await result.json(), {ready:true});
     }
+    assert.equal(mock.checks, beforeChecks, "TNT-02 alone verifies a pending session");
     assert.equal(rotation.expired, origins.length);
     assert.equal(rotation.retried, origins.length);
     rotation = undefined;
@@ -167,12 +169,10 @@ async function checkRotation(browser, origin, peer, errors) {
     assert.equal(current.sessionType, "NORMAL");
     assert.ok(current.context === profile.context);
     const page = await watchPage(context, errors);
-    await Promise.all([
-      page.waitForResponse(r => r.url() === target+"/internal/admin/session" && r.ok()),
-      page.goto(target+"/seoul"),
-    ]);
+    await page.goto(target+"/seoul");
+    assert.ok(mock.checks > beforeChecks);
     await heading(page, "현장 운영");
-    const handle = (await context.cookies(target)).find(c => c.name === "moduta-admin" && c.httpOnly);
+    const handle = (await context.cookies(target)).find(c => isSession(c) && c.httpOnly);
     assert.ok(handle);
     await stale.addCookies([handle]);
     const loggedOut = await internal(context, origin, "logout", profile);
@@ -194,7 +194,7 @@ async function checkRotation(browser, origin, peer, errors) {
 function internal(context, origin, action, profile) {
   return context.request.post(origin+"/internal/admin/"+action, {
     headers:{ Origin:origin, "X-Admin-Web":"1" },
-    data:{context:profile.context}, timeout:12000,
+    data:{context:profile.context}, timeout:22000,
   });
 }
 function readyResponse(page, origin, timeout = 6500) {
@@ -233,7 +233,7 @@ async function logoutWhilePending(browser, page, origin, profile, click, wait) {
     assert.equal((await pending).status(), 401);
     assert.equal((await internal(stale, origin, "session", profile)).status(), 401);
     assert.equal(new URL(page.url()).pathname, "/login");
-    assert.ok(!(await page.context().cookies(origin)).some(c => c.name === "moduta-admin"));
+    assert.ok(!(await page.context().cookies(origin)).some(isSession));
     assert.equal(refresh, 0);
     console.log("PASS pending login / logout invalidates late success");
   } finally {
@@ -245,10 +245,14 @@ async function logoutWhilePending(browser, page, origin, profile, click, wait) {
 async function changeAndWait(page, origin, click, wait) {
   const start = probes.length;
   promoteAfter = start + 1;
-  const [first] = await Promise.all([
-    readyResponse(page, origin),
-    click("비밀번호 변경"),
-  ]);
+  const checks = mock.checks;
+  const firstResponse = readyResponse(page, origin);
+  const request = page.waitForRequest("**/internal/admin/password");
+  await click("비밀번호 변경");
+  await request;
+  assert.ok(await page.getByRole("button",{name:"비밀번호 변경"}).isDisabled());
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const first = await firstResponse;
   const profile = await readProfile(page, origin, first);
   assert.equal(profile.sessionType, "READY_CHECK_PENDING");
   assert.equal(profile.tenantId, "007");
@@ -256,8 +260,9 @@ async function changeAndWait(page, origin, click, wait) {
   await wait("/ready");
   await expectPending(first);
   await page.getByRole("status").filter({hasText:"10초"}).waitFor();
-  const handle = (await page.context().cookies(origin)).find(c => c.name === "moduta-admin");
+  const handle = (await page.context().cookies(origin)).find(isSession);
   assert.ok(handle?.httpOnly);
+  assert.equal(mock.checks, checks, "no concurrent session probe during password change or readiness");
   const second = await readyResponse(page, origin, 16000);
   assert.equal(second.status(), 200);
   assert.ok(second.request().postDataJSON().context === profile.context);
@@ -286,7 +291,8 @@ function expectedStatus(path, status) {
     (["/platform/uptime", "/seoul/drivers"].includes(path) && status === 404);
 }
 
-async function watchPage(context, errors) {
+async function watchPage(context, errors, expectedFault = () => false) {
+  const expected = (path, status) => expectedStatus(path, status) || expectedFault(path, status);
   const page = await context.newPage();
   page.setDefaultTimeout(6500);
   page.on("pageerror", () => errors.push("page exception"));
@@ -294,13 +300,13 @@ async function watchPage(context, errors) {
     if (message.type() !== "error") return;
     const url = URL.parse(message.location().url);
     const code = /^Failed to load resource: the server responded with a status of (\d+)/.exec(message.text());
-    if (!code || !url || !expectedStatus(url.pathname, Number(code[1]))) {
+    if (!code || !url || !expected(url.pathname, Number(code[1]))) {
       errors.push("console error " + (url?.pathname ?? "unknown"));
     }
   });
   page.on("response", response => {
     const path = new URL(response.url()).pathname;
-    if (response.status() >= 400 && !expectedStatus(path, response.status()))
+    if (response.status() >= 400 && !expected(path, response.status()))
       errors.push("HTTP " + response.status() + " " + path);
   });
   page.on("requestfailed", request => {
@@ -331,13 +337,19 @@ async function loginAs(page, id) {
 }
 
 async function workspaceLogin(page, origin, id, role, path, title) {
+  const before = mock.checks;
   const [response] = await Promise.all([
-    page.waitForResponse(r => r.url() === origin+"/internal/admin/session" && r.ok()),
+    page.waitForResponse(r => r.url() === origin+"/internal/admin/login" && r.ok()),
     loginAs(page, id),
   ]);
   await page.waitForURL(url => url.pathname === path);
   await heading(page, title);
-  const profile = await readProfile(page, origin, response);
+  assert.ok(mock.checks > before && mock.verified.has(role), "SSR must validate the specific role");
+  const handle = (await page.context().cookies(origin)).find(isSession);
+  assert.ok(handle?.httpOnly && response.status() === 200);
+  const check = await internal(page.context(), origin, "session", {context:handle.name.slice("moduta-admin-s-".length)});
+  assert.equal(check.status(), 200);
+  const profile = await check.json();
   assert.equal(profile.roleCode, role);
   assert.equal(profile.sessionType, "NORMAL");
   return profile;
@@ -437,7 +449,7 @@ async function checkPlatform(page, origin, preview) {
   await open();
   await page.getByRole("button", {name:"로그아웃"}).click();
   await signedOut(page);
-  assert.equal((await page.context().cookies()).filter(c => c.name === "moduta-admin").length, 0);
+  assert.equal((await page.context().cookies()).filter(isSession).length, 0);
   await page.goBack();
   await signedOut(page);
   for (const path of ["/platform", "/platform/uptime"]) {
@@ -453,10 +465,11 @@ async function run() {
   cpSync("public",".next/standalone/public",{recursive:true});
   cpSync(".next/static",".next/standalone/.next/static",{recursive:true});
   const servers = [];
+  const proxy = shared ? await redisProxy(testRedis, listen) : null;
   let browser, page;
   try {
-    const origin = await startServer(gatewayPort, servers);
-    const peer = shared ? await startServer(gatewayPort, servers, true) : undefined;
+    const origin = await startServer(gatewayPort, servers, proxy?.url ?? "");
+    const peer = shared ? await startServer(gatewayPort, servers, proxy.url, true) : undefined;
     browser = await chromium.launch({channel:"chrome",headless:true});
     const context = await browser.newContext({ baseURL:origin, viewport:{width:1440,height:900} });
     const errors = [];
@@ -489,11 +502,16 @@ async function run() {
     }
     await page.getByRole("heading",{name:"지자체 준비 확인 중"}).waitFor();
     assert.equal(await page.locator('input[type="password"]').count(),0);
+    assert.equal(mock.checks, 0, "ready accounts only use TNT-02");
     await logoutWhilePending(browser, page, origin, pendingLogin, click, wait);
     await login("first");
     await wait("/first-password");
     await page.goto("/national");
     await wait("/first-password");
+    assert.ok(mock.checks > 0);
+    mock.validFirst = true;
+    await page.reload();
+    await heading(page, "최초 비밀번호 변경");
     await shot("password");
     await page.locator("#current-password").fill("Temp!123");
     await page.locator("#new-password").fill("Another!123");
@@ -506,7 +524,7 @@ async function run() {
     await page.reload();
     await page.getByRole("heading",{name:"현장 운영"}).waitFor();
     await shot("local");
-    assert.ok((await page.context().cookies()).some(c=>c.name==="moduta-admin" && c.httpOnly && c.sameSite==="Strict"));
+    assert.ok((await page.context().cookies()).some(c=>isSession(c) && c.httpOnly && c.sameSite==="Strict"));
     assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
     assert.doesNotMatch(await page.content(),/access-credential|refresh-credential/);
     await page.getByRole("navigation").getByRole("link", {name:"기사 계정"}).waitFor();
@@ -519,17 +537,19 @@ async function run() {
     await checkRoles(page, origin);
     await checkPlatform(page, origin, false);
     await context.close();
-    const previewOrigin = peer ?? await startServer(gatewayPort, servers, true);
+    const previewOrigin = peer ?? await startServer(gatewayPort, servers, "", true);
     const preview = await browser.newContext({ baseURL:previewOrigin, viewport:{width:1440,height:900} });
     page = await watchPage(preview, errors);
     await page.goto("/platform/uptime");
     await signedOut(page);
     await checkPlatform(page, previewOrigin, true);
     await preview.close();
+    promoteAfter = undefined;
     const allowed = new Set([
       "POST /api/account/logins/admin", "POST /api/account/logouts", "POST /api/account/token-refreshes",
-      "PUT /api/me/account/password", "GET " + tenantDetail,
+      "PUT /api/me/account/password", "GET " + tenantDetail, "GET " + currentPath,
     ]);
+    await checkSessions({ browser, origin, peer, proxy, mock, internal, rendezvous, watchPage, errors, heading, signedOut });
     assert.ok(calls.every(([method,path]) => allowed.has(method + " " + path)));
     assert.equal(refresh, 1);
     assert.deepEqual(errors, []);
@@ -539,7 +559,10 @@ async function run() {
     throw e;
   } finally {
     try { await browser?.close(); }
-    finally { for (const server of servers) server.kill(); }
+    finally {
+      for (const server of servers) server.kill();
+      proxy?.close();
+    }
   }
 }
 run().catch(e=>{ console.error(e); process.exitCode=1; }).finally(()=>gateway.close());

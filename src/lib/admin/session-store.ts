@@ -38,18 +38,18 @@ function encryptionKey() {
   return bytes;
 }
 
-function seal(id: string, value: Session) {
+function seal(aad: string, value: unknown) {
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", encryptionKey(), iv);
-  cipher.setAAD(Buffer.from(key(id)));
+  cipher.setAAD(Buffer.from(aad));
   const data = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
   return Buffer.concat([iv, cipher.getAuthTag(), data]).toString("base64");
 }
 
-function open(id: string, raw: string): Session {
+function open(aad: string, raw: string) {
   const data = Buffer.from(raw, "base64");
   const decipher = createDecipheriv("aes-256-gcm", encryptionKey(), data.subarray(0, 12));
-  decipher.setAAD(Buffer.from(key(id)));
+  decipher.setAAD(Buffer.from(aad));
   decipher.setAuthTag(data.subarray(12, 28));
   return JSON.parse(Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString("utf8"));
 }
@@ -87,8 +87,17 @@ async function connection() {
     const client = new Redis({
       ...transport, db: 0, disableClientInfo: true, enableReadyCheck: false,
       lazyConnect: true, enableOfflineQueue: false, connectTimeout: 2500, commandTimeout: 3500,
+      // A command timeout only rejects its promise. Retire the socket if replies
+      // stop while commands are pending. Idle sockets have no such timer.
+      socketTimeout: 5000,
       maxRetriesPerRequest: 0, autoResendUnfulfilledCommands: false, retryStrategy: () => null,
     });
+    // A late close must not evict a newer client. Only a new caller reconnects;
+    // all concurrent callers share its AUTH, never a replay of pending commands.
+    const retire = () => {
+      if (runtime.adminRedis?.client === client) runtime.adminRedis = undefined;
+    };
+    client.once("end", retire);
     client.on("error", () => {});
     const ready = client.connect().then(async () => {
       if (username && password) await client.auth(username, password);
@@ -96,7 +105,7 @@ async function connection() {
       return client;
     }).catch(error => {
       client.disconnect();
-      if (runtime.adminRedis?.client === client) runtime.adminRedis = undefined;
+      retire();
       throw error;
     });
     runtime.adminRedis = { client, ready };
@@ -112,6 +121,8 @@ export function checkSessionConfig() {
 
 function unavailable(error: unknown): never {
   if (error instanceof ApiError) throw error;
+  if (error instanceof Error && error.name === "ReplyError" && /^(WRONGPASS|NOAUTH|NOPERM)\b/.test(error.message))
+    badConfig();
   throw new ApiError(503, "ADMIN_SESSION_STORE");
 }
 
@@ -134,7 +145,7 @@ async function compareAndSet(id: string, expected: string, value: Session | null
   if (value && (!Number.isSafeInteger(until) || until <= Date.now())) return false;
   try {
     const redis = await connection();
-    const raw = value ? seal(id, value) : "";
+    const raw = value ? seal(key(id), value) : "";
     if (redis) return await redis.eval(compare, 1, name, expected, raw, until) === 1;
     if (!expected) {
       for (const [name, entry] of local) if (entry.until <= Date.now()) local.delete(name);
@@ -169,7 +180,7 @@ export async function snapshot(id: string, forLogout = false): Promise<Snapshot 
     const raw = redis ? await redis.get(key(id)) : local.get(key(id))?.raw;
     if (!raw) return;
     let value: Session;
-    try { value = open(id, raw); }
+    try { value = open(key(id), raw); }
     catch (error) {
       if (error instanceof ApiError) throw error;
       // Corruption or a retired key invalidates only this exact version.
@@ -184,4 +195,26 @@ export async function snapshot(id: string, forLogout = false): Promise<Snapshot 
     }
     return record;
   } catch (e) { unavailable(e); }
+}
+
+// Recovery cookies contain only a sealed reference, never Account credentials.
+// Distinct AAD prevents a session ciphertext being used as a logout request.
+type TicketPurpose = "recovery" | "successor";
+export const recoverySeconds = 300;
+
+export function logoutTicket(purpose: TicketPurpose, id: string, context: string, expires: number) {
+  return seal("admin-web/logout/" + purpose, { id, context, expires });
+}
+
+export function readLogoutTicket(purpose: TicketPurpose, ticket: string): { id: string; context: string; expires: number } {
+  try {
+    if (ticket.length <= 512 && Buffer.from(ticket, "base64").toString("base64") === ticket) {
+      const target = open("admin-web/logout/" + purpose, ticket);
+      if (valid(target.id) && typeof target.context === "string" && target.expires > Date.now())
+        return { id: target.id, context: target.context, expires: target.expires };
+    }
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+  }
+  throw new ApiError(409, "ADMIN_LOGOUT_INVALID", "로그아웃 재시도 정보가 만료됐거나 유효하지 않습니다.");
 }

@@ -2,7 +2,7 @@
 require("./load.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { login, authorized, checkReady, logout, current, refreshLockMs } = require("../../src/lib/admin/session.ts");
+const { login, authorized, checkReady, logout, localProfile: current, refreshLockMs } = require("../../src/lib/admin/session.ts");
 const { GATEWAY_TIMEOUT_MS } = require("../../src/lib/admin/gateway.ts");
 const { checkSessionConfig, snapshot, replace } = require("../../src/lib/admin/session-store.ts");
 

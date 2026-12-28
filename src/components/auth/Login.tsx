@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
-import { submit, enter } from "@/lib/admin/client";
+import { submit, enter, RequestError } from "@/lib/admin/client";
 import type { Profile } from "@/lib/admin/access";
 import { AuthLayout, Wordmark } from "./Brand";
 import { AuthField, Submit } from "./Controls";
@@ -13,14 +13,18 @@ export function Login({ initialId = "", notice, retryLogout }: { initialId?: str
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [retryAvailable, setRetryAvailable] = useState(retryLogout);
 
   async function finishLogout() {
     if (busy) return;
     setBusy(true);
     try {
-      await submit("logout", { retry: true });
+      // The URL fragment selects a ticket in this tab and is not sent in HTTP URLs.
+      await submit("logout", { retry: true, retryContext: window.location.hash.slice(1) });
       window.location.replace("/login");
     } catch (failure) {
+      if (failure instanceof RequestError && ["ADMIN_LOGOUT_INVALID", "ADMIN_LOGOUT_UNCONFIRMED"].includes(failure.code))
+        setRetryAvailable(false);
       setError(failure instanceof Error ? failure.message : "서버 로그아웃을 확인할 수 없습니다.");
       setBusy(false);
     }
@@ -44,7 +48,7 @@ export function Login({ initialId = "", notice, retryLogout }: { initialId?: str
     <AuthLayout variant="login" image="bicycle">
       <div className="auth-login-content">
         <Wordmark />
-        {retryLogout && <section className="auth-login-form">
+        {retryAvailable && <section className="auth-login-form">
           <p role="alert">이전 세션을 종료하지 못했습니다. 연결이 복구되면 로그아웃을 다시 시도해 주세요.</p>
           <button className="auth-back" type="button" disabled={busy} onClick={finishLogout}>로그아웃 다시 시도</button>
         </section>}

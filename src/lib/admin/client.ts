@@ -41,8 +41,12 @@ async function post<T>(action: string, input: object, signal?: AbortSignal): Pro
     const message = result?.message ?? "서버 응답을 확인할 수 없습니다.";
     const retry = result?.retryAfter ? " " + result.retryAfter + "초 뒤에 다시 시도해 주세요." : "";
     const ref = result?.requestId ? " (요청 번호 " + result.requestId + ")" : "";
-    if (action !== "login" && action !== "logout" && (response.status === 401 || result?.code === "ADMIN_CONTEXT"))
-      window.location.replace("/login?notice=expired");
+    if (action !== "login" && action !== "logout" && (response.status === 401 || result?.code === "ADMIN_CONTEXT")) {
+      window.dispatchEvent?.(new Event("moduta-leaving"));
+      if (response.status === 401 && "context" in input && typeof input.context === "string")
+        notifyTabs("logout", input.context);
+      window.location.replace(result?.code === "GWY_AUTH_REQUIRED" ? "/login?notice=auth" : "/login?notice=expired");
+    }
     throw new RequestError(message + retry + ref, result?.code, response.status);
   }
   if (action === "ready" && (response.status !== 200 || result.ready !== true || result.code))
@@ -51,7 +55,11 @@ async function post<T>(action: string, input: object, signal?: AbortSignal): Pro
 }
 
 export function call<T = unknown>(profile: Profile, command: string, args: Params = {}, signal?: AbortSignal) {
-  return submit<Payload & { data: T; httpStatus: number }>("run", { ...args, command, context: profile.context }, signal);
+  return submit<Payload & { data: T; httpStatus: number }>("run", { ...args, command, context: profile.context }, signal)
+    .then(result => {
+      window.dispatchEvent(new CustomEvent("moduta-verified", { detail: profile.context }));
+      return result;
+    });
 }
 
 export function requestId() {
@@ -86,7 +94,8 @@ export async function signOut(profile: Profile) {
     await submit("logout", { context: profile.context });
   } catch (error) {
     destination = error instanceof RequestError && error.code === "ADMIN_LOGOUT_PENDING"
-      ? "/login?notice=retry-logout" : "/login?notice=unconfirmed";
+      ? "/login?notice=retry-logout#" + profile.context : error instanceof RequestError && error.code === "ADMIN_LOGOUT_UNCONFIRMED"
+        ? "/login?notice=local-only" : "/login?notice=unconfirmed";
   }
   notifyTabs("logout", profile.context);
   window.location.replace(destination);
