@@ -1,0 +1,61 @@
+# PR 2 관리자와 배송기사 계정
+
+백엔드 develop `91f52d4`의 `docs/account/Account_API명세서.md`, Account의 `api/admin`·`api/central`·`api/ops` 컨트롤러와 DTO·매퍼, `application/staff` 구현을 `gateway/src/main/resources/routes.yaml`과 대조했다. 기존 업무 코드의 계정 명령 31개를 재사용한다. 지자체 명령은 별도 등록하고, 지자체 상세의 대표 계정 조회는 Account가 제공하므로 31개에 한 번만 포함한다.
+
+## 화면과 접근 범위
+
+| 화면 ID 및 경로 | API-ACC 번호 | 조회와 변경 범위 |
+|---|---|---|
+| `290:9718` 행안부 `/national/accounts` | 43~45, 47~50 | CENTRAL_MASTER는 중앙 담당자·청구 운영 담당자·지자체 대표를 조회한다. 앞의 두 역할만 발급·중지·재개할 수 있다. 대표는 교체·재발급이 가능하다. CENTRAL_GENERAL은 지자체 대표만 조회한다. |
+| `290:9187` 참여 지자체 `/national/tenants` | 46 | 중앙 두 역할 모두 지자체 대표 발급 여부를 조회한다. 대표 신규 발급은 지자체 API에서 처리한다. |
+| L-34 `290:14021` 지자체 `/seoul/accounts` | 27~32, 41 | TENANT_MASTER는 소속 대표와 담당자를 조회하고 담당자만 변경한다. TENANT_GENERAL은 소속 대표만 조회한다. |
+| L-35 `290:14258` 배송기사 `/seoul/drivers` | 33~39, 41 | TENANT_MASTER만 소속 기사 계정을 조회·변경한다. |
+| 플랫폼 계정 `/platform/accounts` | 51~53, 65~70 | ROOT만 계정 운영 담당자를 조회·관리하고 중앙 대표를 발급·교체·재발급한다. 현행 `screenRoutes`에 별도 노드 ID가 없다. |
+
+ACCOUNT_OPERATOR와 BILLING_OPERATOR는 위 계정 명령을 사용할 수 없다. 일반 세션만 허용한다. 지자체 관리자의 조회 범위는 Gateway가 전달하는 로그인 소속으로 결정한다. 목록에서 다른 소속이나 허용하지 않은 역할을 발견하면 표시를 차단한다. 소속이 없는 응답 형식은 아래 표와 같다. 지자체별 격리의 최종 판정은 서버의 `StaffScope`와 대상 계정 조회가 담당한다.
+
+## 명령과 외부 경로
+
+브라우저가 `POST /internal/admin/run`으로 명령을 보내면 서버가 아래 경로 앞에 `/api`를 한 번 붙인다. RT-GWY-69~73 모두 `CENTRAL`·`SESSION`이다. 화면에서 라우팅용 `X-Tenant-ID`나 별도 `Idempotency-Key`를 지정하지 않는다. RT-GWY-69와 71은 각각 지자체·중앙 관리자 조회, 70과 72는 각 대표 권한, 73은 ROOT 권한이다. 배송기사 조회도 70을 사용한다.
+
+| 업무 | 지자체 `adminStaff` | 중앙 `centralStaff` | ROOT `opsStaff` |
+|---|---|---|---|
+| 기본 경로 | `/admin/account/admins` | `/central/account/admins` | `/ops/account/operators` |
+| `Issue` POST 기본 경로 | 27 | 43 | 65 |
+| `List` GET 기본 경로 | 28 | 44 | 66 |
+| `Detail` GET `/{accountId}` | 29 | 45 | 67 |
+| `Stop` POST `/{accountId}/stops` | 30 | 47 | 68 |
+| `Resume` POST `/{accountId}/resumes` | 31 | 48 | 69 |
+| `Reissue` POST `/{accountId}/reissues` | 32 | 49 | 70 |
+| `Result` GET 발급·변경 결과 | 41 | 50 | 53 |
+
+명령명은 열과 행을 합쳐 `adminStaffIssue`처럼 쓴다. 결과 조회는 기본 경로의 마지막 자원을 `staff-requests/{requestId}`로 바꾼다.
+
+| API-ACC | 명령 | 메서드와 경로 | 요청 또는 응답의 차이 |
+|---|---|---|---|
+| 33 | `driverIssue` | POST `/admin/account/drivers` | 발급 입력에 `phone` 필수 |
+| 34 | `driverList` | GET `/admin/account/drivers` | `STOPPING` 필터 추가 |
+| 35 | `driverDetail` | GET `/admin/account/drivers/{driverId}` | `currentStopRequestId`, `lastStopRequest` 포함 |
+| 36 | `driverStopResult` | GET `/admin/account/drivers/{driverId}/stop-result` | 요청 이력이 없으면 `data: null`. 있으면 `stopRequestId`, `requestedAt`, `status`, `stopReason`, `rejectReason`, `loadCount` |
+| 37 | `driverEdit` | PATCH `/admin/account/drivers/{driverId}` | 바뀐 `name`·`phone`만 전송. 최소 하나가 필요하다. 응답은 `driverId`, `name`, `phone`, `status`, `accountVersion` |
+| 38 | `driverResume` | POST `/admin/account/drivers/{driverId}/resumes` | 현재 중지 번호를 `stopRequestId`로 보낸다. 응답은 `driverId`, `status`, `resumedStopRequestId`, `accountVersion` |
+| 39 | `driverReissue` | POST `/admin/account/drivers/{driverId}/reissues` | 재발급만 허용. 응답에는 이름을 포함하지 않는다. |
+| 46 | `tenantMasterDetail` | GET `/central/account/tenant-masters/{tenantId}` | `tenantId`, `isIssued`, `accountId`, `loginId`, `name`. 미발급 시 뒤의 세 값은 null |
+| 51 | `masterIssue` | POST `/ops/account/central-masters` | `name`만 전달. 중앙 대표의 유일성을 서버가 보장한다. 발급 요청 번호·결과 조회가 없다. |
+| 52 | `masterReissue` | POST `/ops/account/central-masters/reissues` | 교체·재발급 결과 조회 시 대상 계정 번호 생략 |
+
+## 조회 및 처리 규칙
+
+- 목록은 이름 일부 `name` 1~30자, 아이디 앞부분 `loginId` 1~40자, `status` 사용 중·사용 중지를 지원한다. 중앙만 `roleCode`와 001~999의 `tenantId`를 검색할 수 있다. 정렬은 발급일과 계정 번호의 내림차순으로 고정된다. `size`는 1~100, 서버 기본 20, 화면 10이다. `page.nextCursor`를 다음 `cursor`로 보내고 검색 변경 시 이전 커서를 버린다. 표시 수와 상태별 수는 현재 페이지 기준이며 최초 변경 대기 수는 상태별 수와 겹칠 수 있다.
+- 공통 목록 응답은 `accountId`, `loginId`, `name`, `roleCode`, `status`, `isChangeRequired`, `issuedAt`이다. 중앙 목록에만 `tenantId`가 있다. 상세는 `updatedAt`, `stopReason`, `temporaryExpiresAt`, 관리자 `stateVersion`을 포함한다. 지자체·중앙 관리자 상세는 `tenantId`도 제공한다. 기사는 목록과 상세 모두 `driverId`와 `phone`을 사용하며 `accountId`, `tenantId`, `roleCode`가 없다.
+- 발급은 이름 2~30자와 UUIDv7 `issueRequestId`를 보낸다. 중앙은 `roleCode`를 CENTRAL_GENERAL 또는 BILLING_OPERATOR로 지정한다. 기사 연락처는 숫자 10~11자리다. 응답은 계정 번호, 로그인 ID, 이름, `temporaryPassword`, `temporaryExpiresAt`이 기본이다. 중앙 담당자는 역할도 반환한다. 51을 제외한 `result`는 ISSUED 또는 ALREADY_ISSUED다. 이미 발급한 요청에 비밀번호를 다시 표시하지 않는다. HTTP 200, 발급 대상·역할, 최초 발급의 임시 비밀번호와 만료 시각을 확인한다. 결과 조회가 NOT_RECEIVED여도 기존 계정 식별자가 있으면 재제출을 막는다.
+- 관리자 중지·재개는 상세에서 받은 0 이상의 안전한 정수 `stateVersion`을 `expectedStateVersion`으로 보낸다. 응답의 `accountId`, `status`를 대조한 뒤 상세를 다시 읽는다. ADMIN 사유의 중지만 재개한다. 기사 중지 결과는 PENDING·CONFIRMED·RESTORED를 구분한다.
+- 사용 중인 계정의 교체·재발급에는 UUIDv7 `changeRequestId`와 `reason` 5~200자가 필요하다. `action` REPLACE일 때만 `newName`을 넣는다. REISSUE는 이름을 생략한다. 청구 운영 담당자는 교체할 수 없고 계정 운영 담당자·기사는 `action`과 `newName` 모두 보내지 않는다. `result`는 DONE 또는 PROCESSING이다. `isPasswordWithheld`가 참이면 최신 자격을 확인하라는 안내를 표시한다. 임시 비밀번호는 발급·변경 응답에서만 일시적으로 표시한다.
+- 발급·변경의 응답 유실 또는 처리 중에는 자동으로 다시 제출하지 않는다. 조회에는 `action` ISSUE_ADMIN·ISSUE_DRIVER·REISSUE·REPLACE를 사용한다. 교체·재발급은 중앙 대표를 제외하고 `targetAccountId`도 필요하다. 결과 조회의 DONE은 기사도 `accountId`로 반환하며 비밀번호를 제공하지 않는다. PROCESSING은 다시 조회하고 NOT_RECEIVED일 때만 대화상자에 보관한 원 요청과 동일 번호로 수동 재제출한다. 결과 조회가 없는 명령은 응답 유실 시 창을 닫고 현황을 확인한다.
+- 다른 소속·미존재는 `ACC_ACCOUNT_NOT_FOUND`, 버전·상태 충돌은 `ACC_STATE_VERSION_MISMATCH`·`ACC_STATE_NOT_ALLOWED`, 중지 충돌은 `ACC_STOP_REQUEST_MISMATCH`·`ACC_DRIVER_STOP_IN_PROGRESS`가 대표적이다. 운영 담당자 중지 시 `ACC_OPERATOR_ASSIGNMENT_REMAINS`, 중앙 대표 중복 시 `ACC_CENTRAL_MASTER_EXISTS`가 발생할 수 있다. 관리 가능 상태는 READY·ACTIVE·PAUSED이며 `ACC_TENANT_NOT_MANAGEABLE`·`ACC_TENANT_CHECK_UNAVAILABLE`을 성공 처리하지 않는다. 요청 번호 충돌·결과 미확인·세션 동기화 실패는 `ACC_REQUEST_CONFLICT`·`ACC_RESULT_UNCONFIRMED`·`ACC_SESSION_SYNC_FAILED`로 구분한다.
+
+## 연동 보류 및 검증
+
+- API-ACC-40 `POST /admin/account/drivers/{driverId}/stops`는 명세와 RT-GWY-70의 와일드카드에 포함되지만 확인한 Account 컨트롤러에 매핑이 없다. 신규 중지 요청은 준비 중으로 안내한다. 이미 접수된 요청의 결과 조회와 확정된 관리자 중지의 재개는 지원한다.
+- 관리자 일반 정보 수정용 PATCH와 기사 소속 센터 지정 필드는 확인되지 않았다. 허용되는 관리자 교체와 기사 이름·연락처 변경만 제공한다. API-ACC-42 이용자 최소 정보 조회는 계정 관리 범위에서 제외한다.
+- `node --test scripts/tests/accounts.test.cjs` 13건, 계정 파일 ESLint, `tsc --noEmit --incremental false`를 통과했다. 31개 명령의 메서드·경로와 역할 7개, 제한 세션, 지자체 혼합, 입력 및 상태 검증을 로컬에서 확인했다. 실제 Gateway·Account 연동과 Chrome 결과는 이 단위 검사에 포함하지 않는다.
