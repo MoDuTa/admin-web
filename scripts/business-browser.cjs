@@ -13,6 +13,7 @@ const saved = new Set();
 const reviews = new Map();
 const profiles = {
   town: ["town.staff", "TENANT_GENERAL"],
+  peer: ["peer.staff", "TENANT_GENERAL"],
   general: ["town.master", "TENANT_MASTER"],
   other: ["other.master", "TENANT_MASTER"],
   central: ["local.master", "TENANT_MASTER"],
@@ -20,9 +21,50 @@ const profiles = {
   operator: ["platform.staff", "ACCOUNT_OPERATOR"],
 };
 
+// Only the recovery scenarios use these records. Count upstream writes and
+// require an explicit query with the very same request ID before any replay.
+const recovered = new Map();
+function recoveryGateway(req, url, body, send) {
+  const prefix = "/api/admin/account/staff-requests/";
+  if (req.method === "GET" && url.pathname.startsWith(prefix)) {
+    const entry = recovered.get(url.pathname.slice(prefix.length));
+    assert.ok(entry);
+    assert.deepEqual(Object.fromEntries(url.searchParams), {action:"ISSUE_ADMIN"});
+    const result = entry.results.shift();
+    assert.ok(result);
+    send({data:result === "DONE" ? {result,...entry.account} : {result}});
+    return true;
+  }
+  if (req.method !== "POST" || url.pathname !== "/api/admin/account/admins" || body.name === "신규담당") return false;
+  const {issueRequestId:key,name} = body;
+  assert.match(key,uuid);
+  const results = {
+    "응답유실":["PROCESSING","DONE"], "접수확인":["NOT_RECEIVED"], "원문확인":["NOT_RECEIVED"], "세션만료":["DONE"],
+  };
+  assert.ok(Object.hasOwn(results,name));
+  if (!recovered.has(key)) {
+    assert.ok(![...recovered.values()].some(entry => entry.account.name === name), "unexpected replacement ID");
+    const account = {accountId:id(30+recovered.size),loginId:"recovered.staff",name};
+    recovered.set(key,{body,account,results:results[name],writes:0});
+  }
+  const entry = recovered.get(key);
+  assert.deepEqual(body,entry.body);
+  entry.writes++;
+  const replay = name === "접수확인" || name === "원문확인";
+  if (replay && entry.writes === 1) {
+    send({code:"ACC_RESULT_UNCONFIRMED"},503);
+    return true;
+  }
+  assert.equal(entry.writes,replay ? 2 : 1);
+  if (entry.writes === 2) assert.equal(entry.results.length,0);
+  send({data:{result:"ISSUED",...entry.account,temporaryPassword:"Temp!Test123",temporaryExpiresAt:stamp}});
+  return true;
+}
+
 async function handleAccounts({ req, url, actor, body, send }) {
   const { pathname:path, searchParams:query } = url;
   const { name, data:{tenantId} } = actor;
+  if (name === "town" && recoveryGateway(req,url,body,send)) return true;
   if (path.startsWith("/api/central/account/tenant-masters/")) {
     assert.match(path, /\/[0-9]{3}$/);
     assert.ok(["master","central"].includes(name));
@@ -86,6 +128,7 @@ async function handleAccounts({ req, url, actor, body, send }) {
   return false;
 }
 
+let termsRetryKey;
 function handlePolicy({ req, url, actor, body, send }) {
   const local = !!actor.data.tenantId;
   const prefix = local ? "/api/admin/policy/" : "/api/central/policy/";
@@ -99,6 +142,11 @@ function handlePolicy({ req, url, actor, body, send }) {
     refundDays:7,refundType:"NONE",monthlyOperatingHours:[]};
   if (req.method === "GET" && resource === group+"-versions") {
     send(list([row]));
+    return true;
+  }
+  if (req.method === "GET" && resource === "terms-versions/"+id(21)) {
+    send({data:{...row,versionId:id(21),reservationId:id(20),status:"PLANNED",isCurrent:false,
+      body:"후속 예약 원문",summary:"후속 약관",lastChangeNo:1}});
     return true;
   }
   if (req.method === "GET" && resource === group+"-versions/"+row.versionId) {
@@ -115,20 +163,50 @@ function handlePolicy({ req, url, actor, body, send }) {
   if (kind === "product") assert.equal(body.products[0].price, 1200);
   if (kind === "policy") assert.equal(body.rule.unitFee, 200);
   const effectiveAt = body.effectiveAt ?? stamp;
-  const result = {outcome:"REGISTERED",effectiveAt,needsConfirmation:false,status:body.effectiveAt?"PLANNED":"ACTIVE"};
+  const result = {outcome:"REGISTERED",effectiveAt,needsConfirmation:false,status:body.effectiveAt?"PLANNED":"ACTIVE",
+    reservationId:null,versionId:null,changeNo:null,changeKind:body.changeKind??"INITIAL"};
+  const follow = body.followUps[0];
+  const later = {reservationId:id(20),previousVersionId:id(21),versionId:follow?null:id(21),
+    outcome:follow?"REPLACED":"KEPT",status:"PLANNED",needsConfirmation:!follow,changeNo:null,
+    effectiveAt:follow?.effectiveAt??new Date(Date.now()+60*86400000).toISOString(),changeKind:"GENERAL"};
   const data = {documentType:local ? "LOCAL":"TERMS",tenantId,isImmediate:!body.effectiveAt};
   if (review) {
     assert.equal(req.headers["idempotency-key"],undefined);
     // A mismatch in the effective time must require another review before saving.
     if (kind === "policy" && !reviews.has(kind)) data.isImmediate = false;
+    const conflicts = [];
+    if (kind === "terms") {
+      if (!reviews.has(kind)) {
+        assert.deepEqual(body.followUps,[]);
+        conflicts.push({conflictType:"FOLLOW_UP_UNCONFIRMED",reservationId:id(20)});
+      } else {
+        assert.equal(body.followUps.length,1);
+        assert.equal(follow.reservationId,id(20));
+        assert.equal(follow.body,"후속 원문 수정");
+        if (!reviews.get(kind).followUps.length) {
+          assert.match(follow.effectiveAt,/T10:00:00[+]09:00$/);
+          conflicts.push({conflictType:"NOTICE_PERIOD_SHORT",reservationId:id(20)});
+        } else {
+          assert.match(follow.effectiveAt,/T11:00:00[+]09:00$/);
+        }
+      }
+    }
     reviews.set(kind,body);
-    send({data:{...data,lastChangeNo:1,isSavable:true,conflicts:[],results:[result]}});
+    send({data:{...data,lastChangeNo:1,isSavable:!conflicts.length,conflicts,results:local?[result]:[result,later]}});
   } else {
     assert.match(req.headers["idempotency-key"],uuid);
     assert.deepEqual(body,reviews.get(kind));
     assert.ok(!saved.has(kind));
+    if (kind === "terms" && !termsRetryKey) {
+      termsRetryKey = req.headers["idempotency-key"];
+      // A response with an unrelated retained reservation must not complete the edit.
+      send({data:{...data,lastChangeNo:1,results:[{...later,outcome:"KEPT",reservationId:id(25),versionId:id(26)}]}});
+      return true;
+    }
+    if (kind === "terms") assert.equal(req.headers["idempotency-key"],termsRetryKey);
     saved.add(kind);
-    send({data:{...data,lastChangeNo:2,results:[{...result,versionId:id(11),changeNo:2}]}});
+    const created = {...result,reservationId:body.effectiveAt?id(12):null,versionId:id(11),changeNo:2};
+    send({data:{...data,lastChangeNo:local?2:3,results:local?[created]:[{...later,versionId:id(22),changeNo:3},created]}});
   }
   return true;
 }
@@ -217,6 +295,117 @@ async function checkStaff(page, run) {
   console.log("PASS account search / cursor / retry / tenant isolation / issue once / driver edit / reload and back");
 }
 
+async function checkAccountRecovery({browser,origin,errors,watchPage,workspaceLogin}) {
+  const context = await browser.newContext({baseURL:origin,viewport:{width:390,height:844}});
+  try {
+    let fault = "";
+    const page = await watchPage(context,errors,(path,status) =>
+      path === "/internal/admin/run" && ((status === 401 && fault === "세션만료") ||
+        (status === 503 && ["접수확인","원문확인"].includes(fault)) ||
+        (status === 409 && fault === "원문확인")));
+    const login = async name => {
+      const profile = await workspaceLogin(page,origin,name,"TENANT_MASTER","/seoul","현장 운영");
+      assert.equal(profile.tenantId,"007");
+      await page.goto("/seoul/accounts");
+      await button(page,profiles[name][0]).waitFor();
+      return profile;
+    };
+    await page.goto("/login");
+    const original = await login("town");
+    const issue = button(page,"담당자 계정 발급");
+    const pending = button(page,"미확인 요청 확인");
+    const submit = async name => {
+      fault = name;
+      await issue.click();
+      await dialog(page).getByLabel("이름").fill(name);
+      await click(dialog(page),"계정 발급");
+    };
+    const reopen = async () => {
+      await pending.waitFor();
+      await button(page,"town.staff").waitFor();
+      assert.ok(!await issue.count() || await issue.isDisabled());
+      await checkLayout(page);
+      await pending.click();
+      await click(dialog(page),"처리 결과 확인");
+    };
+    const done = async () => {
+      await dialog(page).getByText(/처리가 완료됐습니다/).waitFor();
+      assert.equal(await button(dialog(page),"임시 비밀번호 보기").count(),0);
+      await click(dialog(page),"닫기");
+      await pending.waitFor({state:"hidden"});
+      await button(page,"town.staff").waitFor();
+      await checkLayout(page);
+    };
+    await page.route("**/internal/admin/run",async route => {
+      const input = route.request().postDataJSON();
+      if (input.command !== "adminStaffIssue" || ["접수확인","원문확인","변경시도"].includes(input.body.name)) return route.continue();
+      // Leave the real BFF and Account stub in the request path. Lose only
+      // the response after the write, never before the stub accepted it.
+      const response = await route.fetch();
+      assert.equal(response.status(),200);
+      assert.ok(recovered.has(input.body.issueRequestId));
+      if (input.body.name === "응답유실") {
+        return route.fulfill({status:200,contentType:"application/json",body:"{"});
+      }
+      assert.equal(input.body.name,"세션만료");
+      const logout = await context.request.post("/internal/admin/logout",{
+        headers:{Origin:origin,"X-Admin-Web":"1"},data:{context:original.context},
+      });
+      assert.equal(logout.status(),200);
+      return route.fulfill({status:401,json:{code:"ADMIN_EXPIRED"}});
+    });
+    await submit("응답유실");
+    await button(dialog(page),"처리 결과 확인").waitFor();
+    await click(dialog(page),"닫기");
+    await reopen();
+    await dialog(page).getByText(/처리 중입니다/).waitFor();
+    assert.equal(await button(dialog(page),"같은 요청으로 다시 제출").count(),0);
+    await click(dialog(page),"처리 결과 확인");
+    await done();
+
+    await submit("접수확인");
+    await click(dialog(page),"처리 결과 확인");
+    await click(dialog(page),"같은 요청으로 다시 제출");
+    await button(dialog(page),"임시 비밀번호 보기").waitFor();
+    await click(dialog(page),"닫기");
+
+    await button(page,"town.staff").waitFor();
+    await submit("원문확인");
+    await button(dialog(page),"처리 결과 확인").waitFor();
+    await click(dialog(page),"닫기");
+    await reopen();
+    const name = dialog(page).getByLabel("이름");
+    await name.waitFor();
+    assert.equal(await name.inputValue(),"");
+    await name.fill("변경시도");
+    await click(dialog(page),"같은 요청으로 다시 제출");
+    await dialog(page).getByText(/처음 제출한 내용과 다릅니다/).waitFor();
+    await name.fill("원문확인");
+    await click(dialog(page),"같은 요청으로 다시 제출");
+    await button(dialog(page),"임시 비밀번호 보기").waitFor();
+    await click(dialog(page),"닫기");
+    await button(page,"town.staff").waitFor();
+    await submit("세션만료");
+    await page.waitForURL(url => url.pathname === "/login");
+    await login("peer");
+    assert.equal(await pending.count(),0);
+    await issue.click({trial:true});
+    assert.doesNotMatch(await page.content(),/세션만료|recovered\.staff|Temp!Test123/);
+    await checkLayout(page);
+    await click(page,"메뉴 열기");
+    await page.getByRole("button",{name:"로그아웃"}).click();
+    await page.waitForURL(url => url.pathname === "/login");
+    const next = await login("town");
+    assert.notEqual(next.context,original.context);
+    await reopen();
+    await done();
+    assert.deepEqual([...recovered.values()].map(entry => [entry.writes,entry.results.length]),[[1,0],[2,0],[2,0],[1,0]]);
+    console.log("PASS mobile recovery / malformed 200 / dismiss / manual replay / re-login / same-role isolation");
+  } finally {
+    await context.close();
+  }
+}
+
 async function checkDocument(page, kind) {
   const terms = kind === "terms";
   const product = kind === "product";
@@ -251,15 +440,45 @@ async function checkDocument(page, kind) {
     assert.equal(await button(dialog(page),"검토 내용 저장").count(),0);
     await click(dialog(page),"변경 검토");
   }
+  if (terms) {
+    const follow = dialog(page).locator('[name="body'+id(20)+'"]');
+    const time = dialog(page).locator('[name="time'+id(20)+'"]');
+    const later = new Date(Date.now()+60*86400000).toISOString().slice(0,10);
+    await dialog(page).getByText("뒤에 예정된 버전의 내용을 확인하세요.").waitFor();
+    assert.equal(await follow.inputValue(),"후속 예약 원문");
+    await follow.fill("후속 원문 수정");
+    await time.fill(later+"T10:00");
+    await dialog(page).getByLabel(/후속 예약과 원문/).check();
+    await click(dialog(page),"변경 검토");
+    await dialog(page).getByText("고지 기간이 부족합니다.").waitFor();
+    assert.equal(await button(dialog(page),"검토 내용 저장").count(),0);
+    assert.equal(await follow.count(),1,"후속 예약 입력이 충돌 뒤에도 남아 있어야 합니다.");
+    assert.equal(await follow.inputValue(),"후속 원문 수정");
+    assert.equal(await time.inputValue(),later+"T10:00");
+    await time.fill(later+"T11:00");
+    await click(dialog(page),"변경 검토");
+  }
   await button(dialog(page),"검토 내용 저장").waitFor();
   assert.ok(reviews.has(kind) && !saved.has(kind));
   await click(dialog(page),"검토 내용 저장");
+  if (terms) {
+    await dialog(page).getByText(/저장 결과를 확인할 수 없습니다/).waitFor();
+    assert.equal(await dialog(page).getByText(/저장 결과를 확인했습니다/).count(),0);
+    await click(dialog(page),"검토 내용 저장");
+  }
   await dialog(page).getByText(/저장 결과를 확인했습니다/).waitFor();
   assert.ok(saved.has(kind));
   await checkLayout(page);
   await click(dialog(page),"닫기");
   await button(page,"기본 약관").waitFor();
   if (product) await button(page,"예약별 확인").waitFor();
+  if (terms) {
+    await click(page,"새 버전 등록");
+    await dialog(page).locator('[name="summary"]').waitFor();
+    assert.equal(await dialog(page).locator('[name="body'+id(20)+'"]').count(),0);
+    await click(dialog(page),"닫기");
+    console.log("PASS terms / follow-up conflict, re-review, save mismatch, replay and cleanup");
+  }
   console.log("PASS " + kind + " / detail / review before save / idempotency");
 }
 
@@ -327,6 +546,7 @@ async function checkBusiness(options) {
       await context.close();
     }
   }
+  await checkAccountRecovery(options);
   await checkTenants(options);
   console.log("PASS seven business roles / restricted writes / mobile and desktop");
 }

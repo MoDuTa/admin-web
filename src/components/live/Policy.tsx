@@ -65,7 +65,7 @@ function Rules({ rule, editable = false }: { rule: Rule; editable?: boolean }) {
 }
 
 type Follow = { reservationId: string; body: string; summary?: string; effectiveAt?: string; changeKind?: string };
-type Checked = { result: Review; body: Record<string, unknown> & { followUps: Follow[] }; key: string; follows: Follow[] };
+type Checked = { result: Review; body: Record<string, unknown> & { followUps: Follow[] }; key: string };
 
 function validVersion(data: Version | undefined, profile: Profile, versionId: string): data is Version {
   return !!data && data.versionId === versionId && Number.isSafeInteger(data.lastChangeNo) &&
@@ -89,6 +89,7 @@ function Editor({ profile, group, target, close, refresh }: Props & {
   const { action, base, version = base, products } = target;
   const command = products ? "product" : group;
   const { pending, error, run } = useMutation();
+  const [drafts, setDrafts] = useState<Follow[]>([]);
   const [checked, setChecked] = useState<Checked>();
   const [saved, setSaved] = useState<Review>();
   const [immediate, setImmediate] = useState(!base || (!!products && action === "REGISTER" && !target.version));
@@ -101,7 +102,7 @@ function Editor({ profile, group, target, close, refresh }: Props & {
 
   async function review(form: FormData) {
     const fields = Object.fromEntries(form) as Record<string, string>;
-    const follows = (checked?.follows ?? []).map(row => {
+    const follows = drafts.map(row => {
       const body = fields["body" + row.reservationId];
       const summary = fields["summary" + row.reservationId];
       const time = fields["time" + row.reservationId];
@@ -134,10 +135,11 @@ function Editor({ profile, group, target, close, refresh }: Props & {
         data.conflicts.some(c => !c?.conflictType) || typeof data.isSavable !== "boolean" ||
         data.lastChangeNo !== (base?.lastChangeNo ?? 0))
       throw new Error("검토 응답을 확인할 수 없습니다. 최신 버전을 다시 조회해 주세요.");
-    const required = await Promise.all(data.results.filter(row => row.needsConfirmation).map(async row => {
+    // A reviewed follow-up may no longer need confirmation while another conflict remains.
+    const submitted = new Set(follows.map(row => row.reservationId));
+    const required = data.results.filter(row => row.needsConfirmation && !submitted.has(row.reservationId ?? ""));
+    const additions = await Promise.all(required.map(async row => {
       if (!row.reservationId) throw new Error("후속 예약 번호가 누락됐습니다.");
-      const existing = follows.find(f => f.reservationId === row.reservationId);
-      if (existing) return existing;
       let source = row;
       if (!source.body) {
         const versionId = row.previousVersionId ?? row.versionId;
@@ -150,13 +152,14 @@ function Editor({ profile, group, target, close, refresh }: Props & {
       if (!source.body) throw new Error("후속 예약의 원문을 확인할 수 없습니다.");
       return { reservationId: row.reservationId, body: source.body, summary: source.summary };
     }));
-    setChecked({ result: data, body, key: requestId(), follows: required });
+    setDrafts([...follows, ...additions]);
+    setChecked({ result: data, body, key: requestId() });
   }
 
   async function save(review: Checked) {
     const { data, httpStatus } = await call<Review>(profile, command + "Save", { body: review.body, key: review.key });
     if (httpStatus !== 200 || !validResult(data, profile) || !confirmedSave(data, review.result))
-      throw new Error("저장 결과를 확인할 수 없습니다. 목록을 다시 조회해 주세요.");
+      throw new Error("저장 결과를 확인할 수 없습니다. 창을 닫고 목록과 버전 상세에서 반영 여부를 확인해 주세요.");
     setSaved(data);
     refresh();
   }
@@ -191,12 +194,13 @@ function Editor({ profile, group, target, close, refresh }: Props & {
             <textarea rows={6} name="body" defaultValue={append || optionalText ? "" : version?.body} required={!optionalText}/>
           </label>
         </>}
-        {checked?.follows.map(row => <div key={row.reservationId} className="grid gap-2">
-          <h3>후속 예약 검토 · {date(checked.result.results.find(r => r.reservationId === row.reservationId)?.effectiveAt)}</h3>
+        {drafts.map(row => <div key={row.reservationId} className="grid gap-2">
+          <h3>후속 예약 검토 · {date(checked?.result.results.find(r => r.reservationId === row.reservationId)?.effectiveAt)}</h3>
           <label>요약<input name={"summary" + row.reservationId} defaultValue={row.summary}/></label>
           <label>원문<textarea required name={"body" + row.reservationId} defaultValue={row.body}/></label>
-          <label>시행 시각 조정 (선택)<input type="datetime-local" name={"time" + row.reservationId}/></label>
-          <label>변경 구분 조정<select name={"kind" + row.reservationId}><option value="">유지</option>
+          <label>시행 시각 조정 (선택)<input type="datetime-local" name={"time" + row.reservationId}
+            defaultValue={row.effectiveAt ? localMinute(row.effectiveAt) : ""}/></label>
+          <label>변경 구분 조정<select name={"kind" + row.reservationId} defaultValue={row.changeKind ?? ""}><option value="">유지</option>
             <option value="GENERAL">일반</option><option value="ADVERSE">불리한 변경</option></select></label>
           <label><span><input required type="checkbox"/> 후속 예약과 원문을 대조했습니다.</span></label>
         </div>)}
@@ -218,7 +222,7 @@ function Editor({ profile, group, target, close, refresh }: Props & {
       {saved ? <p role="status">저장 결과를 확인했습니다. 변경 순서 {saved.lastChangeNo}</p> :
         <div className="toolbar">
           <button className="primary" disabled={pending}>{editable ? "변경 검토" : "검토 내용 저장"}</button>
-          {checked && <button type="button" disabled={pending} onClick={() => setChecked(undefined)}>검토 초기화</button>}
+          {checked && <button type="button" disabled={pending} onClick={() => { setChecked(undefined); setDrafts([]); }}>검토 초기화</button>}
         </div>}
     </form>
   </Dialog>;
@@ -362,7 +366,8 @@ function PolicyVersions({ profile, productsTab }: { profile: Profile; productsTa
     </table></div> : <p>조건에 맞는 버전이 없습니다.</p>)}
     {list.controls}
     {selected && <Detail productsTab={productsTab} profile={profile} group={group} versionId={selected} close={() => select("")} edit={write ? open : undefined}/>}
-    {target && <Editor profile={profile} group={group} target={target} close={() => setTarget(undefined)}
+    {target && <Editor key={target.action + (target.version?.versionId ?? target.base?.versionId ?? "")}
+      profile={profile} group={group} target={target} close={() => setTarget(undefined)}
       refresh={() => { list.refresh(); setRevision(n => n + 1); }}/>}
   </section>;
 }

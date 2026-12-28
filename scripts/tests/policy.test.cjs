@@ -156,18 +156,72 @@ test("첫 기본 정책의 빈 요금은 조회만 허용하고 이용권을 하
   rejects("termsReview",central,{body:{...initial,...base,...at,effectiveAt:"2027-02-30T11:20:00+09:00"}});
 });
 
+const number = n => "0193d4e7-1da0-7fa4-a501-" + String(n).padStart(12,"0");
+const planned = {status:"PLANNED",...at,needsConfirmation:false,changeNo:null,versionId:null};
+const registration = {...planned,outcome:"REGISTERED",reservationId:null};
+const replacement = {...planned,outcome:"REPLACED",reservationId:reservation,previousVersionId:number(1),
+  effectiveAt:"2027-02-03T12:40:00+09:00"};
+const unchanged = {...planned,outcome:"KEPT",reservationId:number(2),versionId:number(3)};
+const reviewed = {documentType:"TERMS",tenantId:null,isImmediate:false,lastChangeNo:2,results:[registration,replacement]};
+const registered = {...registration,reservationId:number(4),versionId:number(5),changeNo:3};
+const replaced = {...replacement,versionId:number(6),changeNo:4};
+const stored = {...reviewed,lastChangeNo:4,results:[registered,replaced]};
+
 test("약관·정책·상품 저장은 검토한 시행 방식과 실제 저장 버전·변경 순서를 확인한다",()=>{
-  const review={lastChangeNo:2,isImmediate:false};
+  const review={...reviewed,documentType:"LOCAL",tenantId:"017",results:[replacement,unchanged]};
   const saved={...review,lastChangeNo:4};
-  const changed={versionId:id,changeNo:4,outcome:"REPLACED"};
-  const kept={versionId:reservation,changeNo:null,outcome:"KEPT"};
+  const changed={...replacement,versionId:id,changeNo:4};
+  const kept=unchanged;
   const result={...saved,results:[changed,kept]};
   assert.ok(confirmedSave(result,review));
-  assert.ok(confirmedSave({...review,results:[kept]},review));
+  assert.ok(confirmedSave({...review,results:[kept]},{...review,results:[unchanged]}));
   for(const invalid of [{isImmediate:true},{lastChangeNo:5},{isSavable:true},{conflicts:[]},{results:[]},
     {results:[{...changed,versionId:null}]},{results:[{...changed,changeNo:null}]},
     {results:[{...changed,changeNo:2}],lastChangeNo:2},{results:[changed,changed]},
     {results:[{...kept,changeNo:4}]}]) {
     assert.equal(confirmedSave({...result,...invalid},review),false);
   }
+});
+
+test("신규 예약과 후속 교체는 응답 순서와 검토용 신규 번호에 관계없이 일대일로 대조한다",()=>{
+  assert.ok(confirmedSave(stored,reviewed));
+  const preview = {...registration,reservationId:number(7)};
+  assert.ok(confirmedSave({...stored,results:[replaced,registered]}, {...reviewed,results:[preview,replacement]}));
+  assert.equal(confirmedSave({...stored,results:[{...registered,reservationId:null},replaced]},reviewed),false);
+});
+
+test("누락·중복·무관한 예약이나 검토와 다른 처리 결과는 저장 성공으로 표시하지 않는다",()=>{
+  assert.equal(confirmedSave({...stored,lastChangeNo:2,results:[unchanged]},reviewed),false);
+  assert.equal(confirmedSave({...stored,lastChangeNo:3,results:[registered]},reviewed),false);
+  for(const results of [
+    [registered, replaced, unchanged], [registered,{...registered,changeNo:4,versionId:number(7)}],
+    [registered,{...replaced,reservationId:number(9)}], [registered,{...replaced,outcome:"CANCELLED"}],
+    [registered,{...replaced,previousVersionId:number(8)}], [registered,{...replaced,effectiveAt:at.effectiveAt}],
+    [registered,{...replaced,changeNo:3}], [registered,{...replaced,changeNo:5}], [registered,{...replaced,versionId:registered.versionId}],
+    [{...registered,reservationId:replacement.reservationId},replaced],
+  ]) assert.equal(confirmedSave({...stored,results},reviewed),false);
+  for(const results of [undefined,[],[registration,registration],[replacement,replacement],
+    [{...registration,reservationId:replacement.reservationId},replacement]])
+    assert.equal(confirmedSave(stored,{...reviewed,results}),false);
+});
+
+test("취소·유지·재계산은 기존 예약과 버전 번호를 모두 보존한다",()=>{
+  for(const outcome of ["CANCELLED","KEPT","RECALCULATED"]) {
+    const row = {...unchanged,outcome,status:outcome==="CANCELLED"?"CANCELLED":"PLANNED"};
+    const review = {...reviewed,documentType:"LOCAL",tenantId:"017",results:[row]};
+    const changeNo = outcome==="KEPT"?null:3;
+    const saved = {...review,lastChangeNo:changeNo??2,results:[{...row,changeNo}]};
+    assert.ok(confirmedSave(saved,review));
+    assert.equal(confirmedSave({...saved,results:[{...row,changeNo,versionId:number(9)}]},review),false);
+  }
+});
+
+test("즉시 시행 신규 버전의 서버 시각은 달라질 수 있고 후속 예약은 원래 시행 시각을 지킨다",()=>{
+  const direct = {...registration,status:"ACTIVE"};
+  const review = {...reviewed,isImmediate:true,results:[direct,unchanged]};
+  const created = {...direct,effectiveAt:"2027-01-30T11:20:30+09:00",changeNo:3,versionId:id};
+  const saved = {...review,lastChangeNo:3,results:[created,unchanged]};
+  assert.ok(confirmedSave(saved,review));
+  assert.equal(confirmedSave({...saved,results:[created,{...unchanged,effectiveAt:created.effectiveAt}]},review),false);
+  assert.equal(confirmedSave({...saved,results:[{...created,reservationId:reservation},unchanged]},review),false);
 });

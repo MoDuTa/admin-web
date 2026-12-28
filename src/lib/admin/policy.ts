@@ -42,7 +42,9 @@ export type Version = {
 export type Review = {
   tenantId: string | null; documentType: "TERMS" | "LOCAL"; isImmediate: boolean; isSavable?: boolean; lastChangeNo: number;
   conflicts?: { conflictType: string; reservationId?: string }[];
-  results: { outcome: string; changeNo?: number | null; versionId?: string; products?: Product[]; reservationId?: string; previousVersionId?: string; needsConfirmation: boolean;
+  results: { outcome: "REGISTERED" | "REPLACED" | "CANCELLED" | "RECALCULATED" | "KEPT";
+    status: keyof typeof statuses; changeKind: string; changeNo?: number | null; versionId?: string | null;
+    products?: Product[]; reservationId?: string | null; previousVersionId?: string | null; needsConfirmation: boolean;
     body?: string; summary?: string; effectiveAt: string; minEffectiveAt?: string; noticeAction?: string; rule?: Rule }[];
 };
 
@@ -187,19 +189,59 @@ export function canSave(result: Review, confirmed: string[] = []) {
     result.results.every(row => row.needsConfirmation === false || (!!row.reservationId && confirmed.includes(row.reservationId)));
 }
 
-// Only KEPT has no new change number. A replacement can advance by more than one.
+type Result = Review["results"][number];
+
+// Only the direct registration gets a new reservation ID on save. An immediate
+// registration has no reservation and each call uses the server's current time.
+function resultKey(row: Result) {
+  return row.outcome === "REGISTERED" ? "REGISTERED" : row.reservationId;
+}
+
+function sameResult(row: Result, preview: Result, immediate: boolean) {
+  const direct = row.outcome === "REGISTERED";
+  const startsNow = direct && immediate;
+  if (row.outcome !== preview.outcome || row.status !== preview.status ||
+      row.changeKind !== preview.changeKind || row.noticeAction !== preview.noticeAction ||
+      row.previousVersionId !== preview.previousVersionId || row.needsConfirmation !== preview.needsConfirmation ||
+      (!startsNow && row.effectiveAt !== preview.effectiveAt)) return false;
+  if (startsNow) return row.status === "ACTIVE" && row.reservationId == null && preview.reservationId == null;
+  if (!id(row.reservationId) || row.status !== (row.outcome === "CANCELLED" ? "CANCELLED" : "PLANNED")) return false;
+  if (direct) return preview.reservationId == null || id(preview.reservationId);
+  if (row.outcome === "REPLACED") return id(row.previousVersionId) && row.versionId !== row.previousVersionId;
+  return row.versionId === preview.versionId;
+}
+
 export function confirmedSave(data: Review, reviewed: Review) {
-  if (!data.results.length || data.isSavable !== undefined || data.conflicts !== undefined ||
-      data.isImmediate !== reviewed.isImmediate) return false;
-  let latest = reviewed.lastChangeNo;
+  if (!Array.isArray(data.results) || !Array.isArray(reviewed.results) ||
+      !data.results.length || data.results.length !== reviewed.results.length ||
+      data.isSavable !== undefined || data.conflicts !== undefined || data.documentType !== reviewed.documentType ||
+      data.tenantId !== reviewed.tenantId || data.isImmediate !== reviewed.isImmediate) return false;
+
+  const expected = new Map(reviewed.results.map(row => [resultKey(row), row]));
+  if (expected.size !== reviewed.results.length ||
+      new Set(reviewed.results.map(row => row.reservationId)).size !== reviewed.results.length ||
+      new Set(data.results.map(row => row.reservationId)).size !== data.results.length ||
+      new Set(data.results.map(row => row.versionId)).size !== data.results.length) return false;
+
+  const changed: { changeNo: number; step: number }[] = [];
   for (const row of data.results) {
-    if (!id(row.versionId)) return false;
+    const key = resultKey(row);
+    const preview = expected.get(key);
+    if (!preview || !id(row.versionId) || !sameResult(row, preview, data.isImmediate)) return false;
+    expected.delete(key);
     if (row.outcome === "KEPT") {
       if (row.changeNo != null) return false;
-      continue;
+    } else {
+      if (typeof row.changeNo !== "number" || !Number.isSafeInteger(row.changeNo)) return false;
+      // A LOCAL replacement records cancellation and insertion separately.
+      const step = data.documentType === "LOCAL" && row.outcome === "REPLACED" ? 2 : 1;
+      changed.push({ changeNo: row.changeNo, step });
     }
-    if (typeof row.changeNo !== "number" || !Number.isSafeInteger(row.changeNo) || row.changeNo <= latest) return false;
-    latest = row.changeNo;
+  }
+  let latest = reviewed.lastChangeNo;
+  for (const row of changed.sort((a, b) => a.changeNo - b.changeNo)) {
+    latest += row.step;
+    if (row.changeNo !== latest) return false;
   }
   return latest === data.lastChangeNo;
 }
