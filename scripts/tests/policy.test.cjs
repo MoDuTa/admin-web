@@ -1,0 +1,173 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
+require("./load.cjs");
+const {test}=require("node:test");
+const assert=require("node:assert/strict");
+const {requestFor}=require("../../src/lib/admin/commands.ts");
+const {policyCommands,ruleChange,canSave,confirmedSave,validRule,validProducts,readProducts,schedule,localMinute}=require("../../src/lib/admin/policy.ts");
+test("약관 GENERAL은 조회만, MASTER 저장에는 UUIDv7 필요",()=>{
+  const read={sessionType:"NORMAL",roleCode:"CENTRAL_GENERAL"};
+  const master={...read,roleCode:"CENTRAL_MASTER"};
+  assert.equal(requestFor(policyCommands.termsList,read,{query:{status:"ACTIVE"}}).method,"GET");
+  assert.throws(()=>requestFor(policyCommands.termsReview,read,{body:{}}),{status:403});
+  assert.throws(()=>requestFor(policyCommands.termsSave,master,{body:{}}),{status:400});
+  assert.throws(()=>requestFor(policyCommands.policyList,master,{}),{status:403});
+});
+test("운영 정책에서 0원과 상한 없음, 휴무와 24시간 전환을 구분",()=>{
+  const rule={chargeUnitMinutes:5,unitFee:0,graceMinutes:0,feeCap:null,theftHours:4,lossHours:24,refundDays:null,refundType:null,monthlyOperatingHours:[{month:2,isClosed:true}]};
+  const change=ruleChange({...rule,unitFee:"0",graceMinutes:"0",feeCap:"0",month3:"closed"},{rule},false);
+  assert.deepEqual(change.directChangeMonths,[2,3]);
+  assert.deepEqual(change.directChangeItems,["FEE_CAP","MONTHLY_OPERATING_HOURS"]);
+  assert.deepEqual(change.rule.monthlyOperatingHours,[{month:3,isClosed:true}]);
+  assert.equal(change.rule.feeCap,0);
+});
+test("200 응답도 충돌, 미확인, 누락 시 저장 불가",()=>{
+  const review={isSavable:true,conflicts:[],results:[{needsConfirmation:false}]};
+  assert.ok(canSave(review));
+  for (const data of [{conflicts:[{}]},{results:[{needsConfirmation:true}]},{isSavable:false},{results:[]}])
+    assert.equal(canSave({...review,...data}),false);
+});
+
+const id = "0193d4e7-1da0-7fa4-a501-f4c7b1632011";
+const reservation = "0193d4e7-1da0-7fa4-a501-f4c7b1632012";
+const key = "0193d4e7-1da0-7fa4-a501-f4c7b1632013";
+const local = {sessionType:"NORMAL",roleCode:"TENANT_GENERAL",tenantId:"017"};
+const central = {sessionType:"NORMAL",roleCode:"CENTRAL_MASTER",tenantId:null};
+const initial = {action:"REGISTER",baseVersionId:null,baseChangeNo:null,body:"약관 원문",summary:"최초 약관",followUps:[]};
+const base = {action:"REGISTER",baseVersionId:id,baseChangeNo:1,followUps:[]};
+const fare = {chargeUnitMinutes:1,unitFee:0,graceMinutes:0,feeCap:null,theftHours:4,lossHours:72,
+  refundDays:null,refundType:null,monthlyOperatingHours:[]};
+const policy = {...base,body:"정책 원문",summary:"초과 요금",rule:fare,directChangeItems:["FARE"],directChangeMonths:[]};
+const pass = {productCode:"PASS_1DAY", productName:"1일 이용권", productType:"DAY", price:0, rideMinutes:60, validityDays:1, saleStatus:"SELLING"};
+const products = {...base,products:[pass]};
+const at = {effectiveAt:"2027-01-30T11:20:00+09:00",changeKind:"GENERAL"};
+const request = (name, profile, input) => requestFor(policyCommands[name],profile,input);
+const rejects = (name,profile,input,status=400) => assert.throws(()=>request(name,profile,input),{status});
+
+test("POL-06~15 열 개 명령의 경로, 역할, 멱등 키와 관할을 제한한다",()=>{
+  assert.equal(Object.keys(policyCommands).length,10);
+  for(const [group,profile,body,path] of [
+    ["terms",central,initial,"/central/policy/terms"],["policy",local,policy,"/admin/policy/policy"],
+    ["product",local,products,"/admin/policy/product"],
+  ]) {
+    const review=request(group+"Review",profile,{body});
+    const save=request(group+"Save",profile,{body,key});
+    assert.equal(review.path,path+"-change-reviews");
+    assert.equal(save.path,path+"-changes");
+    assert.equal(review.method,"POST");
+    assert.equal(save.method,"POST");
+    assert.equal(review.key,undefined);
+    assert.equal(save.key,key);
+    assert.deepEqual(save.body,review.body);
+    assert.equal(save.tenantId,undefined);
+    rejects(group+"Save",profile,{body,key:"not-a-key"});
+    for(const roleCode of ["ROOT","ACCOUNT_OPERATOR","BILLING_OPERATOR","CENTRAL_GENERAL",group==="terms"?"TENANT_GENERAL":"CENTRAL_MASTER"])
+      rejects(group+"Save",{...profile,roleCode},{body,key},403);
+    if(profile===local) {
+      assert.equal(request(group+"Save",{...local,roleCode:"TENANT_MASTER"},{body,key}).method,"POST");
+      rejects(group+"Save",local,{body:{...body,tenantId:"018"},key},403);
+      rejects(group+"Review",local,{body,tenantId:"018"},403);
+      rejects(group+"Review",{...local,sessionType:"READY_CHECK_PENDING"},{body},403);
+    }
+  }
+});
+
+test("버전 목록은 상태·크기·커서만 허용하고 상세는 UUIDv7만 사용한다",()=>{
+  for(const [group,profile,path] of [["terms",central,"/central/policy/terms"],["policy",local,"/admin/policy/policy"]]) {
+    assert.equal(request(group+"List",profile,{query:{status:"PAST",size:100,cursor:"a+b="}}).path,
+      path+"-versions?status=PAST&size=100&cursor=a%2Bb%3D");
+    for(const query of [{size:0},{size:101},{size:1.5},{status:"BAD"},{cursor:1},{sort:"asc"},{keyword:"예시"}])
+      rejects(group+"List",profile,{query});
+    assert.equal(request(group+"Detail",profile,{params:{versionId:id}}).path,path+"-versions/"+id);
+    rejects(group+"Detail",profile,{params:{versionId:"not-a-version"}});
+  }
+});
+
+test("최초 약관은 즉시 등록하고 이후 예약은 기준 변경 순서와 시행 시각을 요구한다",()=>{
+  const planned={...initial,...base,...at};
+  assert.equal(request("termsReview",central,{body:planned}).body,planned);
+  for(const override of [{...at,baseVersionId:null},{baseChangeNo:0},{effectiveAt:null},{action:"ADD"},{body:" "},
+    {followUps:[{reservationId:reservation}]},{followUps:[{reservationId:reservation,body:"가"},{reservationId:reservation,body:"나"}]}])
+    rejects("termsReview",central,{body:{...planned,...override}});
+  const followUps=[{reservationId:reservation,body:"후속 원문"}];
+  assert.equal(request("termsSave",central,{body:{...planned,followUps},key}).body.followUps,followUps);
+  rejects("termsReview",central,{body:{...initial,...at}});
+});
+
+test("요금, 환불 및 월별 운영시간의 중첩 필드도 저장 전에 검증한다",()=>{
+  const hours={month:3,startTime:"21:00",endTime:"02:00"};
+  const submit = slots => ({...policy,rule:{...fare,monthlyOperatingHours:slots},directChangeItems:["MONTHLY_OPERATING_HOURS"],directChangeMonths:[3]});
+  for(const slots of [[hours],[{...hours,endTime:"24:00"}],[{month:3,isClosed:true}],[]])
+    assert.equal(request("policyReview",local,{body:submit(slots)}).method,"POST");
+  for(const slots of [[hours,hours],[{...hours,isClosed:true}],[{...hours,startTime:"24:00"}],
+    [{...hours,endTime:"21:00"}],[{month:3,isClosed:false}],[{month:13,isClosed:true}]])
+    rejects("policyReview",local,{body:submit(slots)});
+  for(const wrong of [{refundDays:1},{refundType:"NONE"},{refundDays:1,refundType:"INVALID"},{lossHours:73},
+    {unitFee:2147483648},{graceMinutes:-1},{chargeUnitMinutes:null},{foreign:true}])
+    rejects("policySave",local,{key,body:{...policy,rule:{...fare,...wrong}}});
+  rejects("policySave",local,{key,body:{...submit([hours]),directChangeMonths:[]}});
+  rejects("policySave",local,{key,body:{...policy,directChangeItems:["PRODUCTS"]}});
+});
+
+test("상품 전체 구성은 정수 단위, 고유 코드, 판매 상태와 필수 필드를 확인한다",()=>{
+  assert.ok(validProducts([pass]));
+  for (const wrong of [{productCode:"a".repeat(41)},{productName:" "},{productName:"가".repeat(101)},
+    {productType:"day"},{productType:"1_DAY"},{productType:"A".repeat(65)},{price:-1},{price:2.5},
+    {rideMinutes:0},{validityDays:0},{saleStatus:"CLOSED"},{unknown:true}])
+    rejects("productReview",local,{body:{...products,products:[{...pass,...wrong}]}});
+  rejects("productSave",local,{key,body:{...products,products:[pass,pass]}});
+  rejects("productReview",local,{body:{...products,...at}});
+  const planned={...products,...at,body:"원문",summary:"가격 변경",action:"REPLACE",targetReservationId:reservation};
+  assert.equal(request("productReview",local,{body:planned}).body,planned);
+  const cancel={...base,action:"CANCEL",targetReservationId:reservation};
+  assert.equal(request("productSave",local,{key,body:cancel}).body,cancel);
+  rejects("productReview",local,{body:{...cancel,products:[]}});
+});
+
+test("상품 입력 순서와 0원은 유지하고 판매 중지와 동시 가격 변경은 거절한다",()=>{
+  const form = new FormData();
+  const append = p => Object.entries(p).forEach(([name,value])=>form.append(name,String(value)));
+  append({...pass,saleStatus:"STOPPED"});
+  assert.deepEqual(readProducts(form,[pass]),[{...pass,saleStatus:"STOPPED"}]);
+  assert.throws(()=>readProducts(form,[{...pass,price:1}]),/판매를 중지/);
+  append({...pass,productCode:"SECOND",price:3200});
+  assert.equal(readProducts(form,[pass])[1].price,3200);
+  append(pass);
+  assert.throws(()=>readProducts(form,[pass]),/중복/);
+});
+
+test("예약에 추가할 때 원래 시행 시각의 초와 마이크로초를 보존한다",()=>{
+  const original="2027-01-01T19:25:34.123456Z";
+  assert.equal(localMinute(original),"2027-01-02T04:25");
+  assert.equal(schedule(localMinute(original),original),"2027-01-02T04:25:34.123456+09:00");
+  assert.equal(schedule("2027-01-02T05:30",original),"2027-01-02T05:30:00+09:00");
+  assert.throws(()=>schedule("2027-02-30T05:30"));
+  const result={isSavable:true,conflicts:[],results:[{needsConfirmation:true,reservationId:reservation}]};
+  assert.equal(canSave(result),false);
+  assert.ok(canSave(result,[reservation]));
+});
+
+test("첫 기본 정책의 빈 요금은 조회만 허용하고 이용권을 하나도 추가하지 않은 입력은 차단한다",()=>{
+  const initialRule={...fare,chargeUnitMinutes:null,unitFee:null,graceMinutes:null};
+  assert.ok(validRule(initialRule));
+  assert.equal(validRule(initialRule,true),false);
+  assert.equal(validRule({...initialRule,unitFee:0}),false);
+  assert.equal(validRule({...fare,monthlyOperatingHours:[null]}),false);
+  assert.throws(()=>readProducts(new FormData(),[]),/추가할 상품/);
+  rejects("termsReview",central,{body:{...initial,...base,...at,effectiveAt:"2027-02-30T11:20:00+09:00"}});
+});
+
+test("약관·정책·상품 저장은 검토한 시행 방식과 실제 저장 버전·변경 순서를 확인한다",()=>{
+  const review={lastChangeNo:2,isImmediate:false};
+  const saved={...review,lastChangeNo:4};
+  const changed={versionId:id,changeNo:4,outcome:"REPLACED"};
+  const kept={versionId:reservation,changeNo:null,outcome:"KEPT"};
+  const result={...saved,results:[changed,kept]};
+  assert.ok(confirmedSave(result,review));
+  assert.ok(confirmedSave({...review,results:[kept]},review));
+  for(const invalid of [{isImmediate:true},{lastChangeNo:5},{isSavable:true},{conflicts:[]},{results:[]},
+    {results:[{...changed,versionId:null}]},{results:[{...changed,changeNo:null}]},
+    {results:[{...changed,changeNo:2}],lastChangeNo:2},{results:[changed,changed]},
+    {results:[{...kept,changeNo:4}]}]) {
+    assert.equal(confirmedSave({...result,...invalid},review),false);
+  }
+});

@@ -9,6 +9,7 @@ export type Command = {
   query?: readonly string[];
   fields?: readonly string[];
   idempotent?: boolean;
+  validate?: (input: Params) => boolean;
 };
 export type Params = {
   params?: Record<string, string>;
@@ -35,6 +36,9 @@ export function requestFor(command: Command | undefined, profile: Profile, input
 
   const { params = {}, query = {}, body, key } = input;
   if (!object(params) || !object(query)) invalid();
+  if (Object.keys(input).some(name => !["command", "context", "params", "query", "body", "key", "tenantId"].includes(name))) invalid();
+  const placeholders = command.path.split("/").filter(part => part.startsWith(":")).map(part => part.slice(1));
+  if (Object.keys(params).some(name => !placeholders.includes(name))) invalid();
   const tenantId = command.region === "own" ? profile.tenantId : command.region === "select" ? input.tenantId : undefined;
   if (command.region && !validTenant(tenantId)) invalid();
   if (input.tenantId !== undefined && input.tenantId !== tenantId) forbidden();
@@ -53,16 +57,20 @@ export function requestFor(command: Command | undefined, profile: Profile, input
   const path = command.path.replace(/:([a-zA-Z0-9_]+)/g, (_, name) => {
     const value = params[name];
     if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value)) invalid();
+    if (["accountId", "driverId", "requestId"].includes(name) && !uuid7.test(value)) invalid();
     return value;
   });
   const search = new URLSearchParams();
   for (const [name, value] of Object.entries(query)) {
+    if (!command.query?.includes(name)) invalid();
     if (value == null || value === "") continue;
-    if (!command.query?.includes(name) || !["number", "string", "boolean"].includes(typeof value)) invalid();
+    if (!["number", "string", "boolean"].includes(typeof value)) invalid();
     search.set(name, String(value));
   }
   if (command.fields ? !object(body) || Object.keys(body).some(k => !command.fields?.includes(k)) : body !== undefined) invalid();
   if (command.idempotent && (typeof key !== "string" || !uuid7.test(key))) invalid();
+  if (!command.idempotent && key !== undefined) invalid();
+  if (command.validate && !command.validate(input as Params)) invalid();
   return { method: command.method, path: path + (search.size ? "?" + search : ""), body,
     tenantId: typeof tenantId === "string" ? tenantId : undefined,
     ...(validTenant(filterTenant) && { filterTenant }),
