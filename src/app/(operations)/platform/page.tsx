@@ -1,5 +1,5 @@
-import { PlatformWorkspace } from "@/components/operations/platform-workspace";
-import { platformQuery } from "@/lib/platform-operations";
+import { Screen } from "@/components/live/Screen";
+
 export default function PlatformPage() {
-  return <PlatformWorkspace screenId="308:7134" query={platformQuery()}/>;
+  return <Screen path="/platform" />;
 }

@@ -105,6 +105,9 @@
 .auth-login-form .auth-field label { min-height: 28px; margin-bottom: 3px; }
 .auth-login-form .auth-field + .auth-field { margin-top: 10px; }
 .auth-login-form .auth-primary { margin-top: 33px; }
+.auth-session-problem { word-break: keep-all; overflow-wrap: anywhere; }
+.auth-session-problem h1 { text-wrap: balance; }
+.auth-session-problem .auth-back { margin-top: 10px; }
 .auth-affiliation {
   display: flex;
   align-items: center;
@@ -203,7 +206,7 @@
 .auth-secondary .auth-mail-return { margin-top: 43px; }
 .auth-secondary .auth-complete-return { margin-top: 40px; }
 
-.auth-password .auth-secondary-side { padding-top: max(60px, calc(50svh - 236px)); }
+.auth-password .auth-secondary-side { padding-top: max(60px, calc(50svh - 320px)); }
 .auth-password h1 { min-height: 68px; font-size: 40px; line-height: 58px; }
 .auth-password .auth-desc { min-height: 48px; margin-top: 3px; font-size: 20px; line-height: 29px; }
 .auth-password .auth-field { margin-top: 25px; }

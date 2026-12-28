@@ -2,54 +2,39 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { Activity, ArrowLeftRight, Boxes, ChartColumn, ChevronRight, ClipboardList, Clock3, LayoutDashboard, Landmark, LogOut, Menu, Network, PanelLeft, ShieldCheck, SlidersHorizontal, X } from "lucide-react";
-import { accountHome, readPendingAccount, readSession, signOut, type MockAccount } from "@/lib/mock-auth";
-import { navigationFor, screenForPath } from "@/lib/admin-design";
+import { Bike, Boxes, ChevronRight, ClipboardList, FileText, Gauge, Landmark, LayoutDashboard,
+  LogOut, MapPin, MapPinned, Menu, PanelLeft, Radio, ShieldCheck, Truck, Users, Wrench, X } from "lucide-react";
+import { home as accountHome, roles, type Profile } from "@/lib/admin/access";
+import { menusFor } from "@/lib/admin/navigation";
+import { signOut } from "@/lib/admin/client";
 import styles from "./operations-shell.module.css";
 
 const icons = {
-  "서울시 현장 운영": LayoutDashboard,
-  "권한·계정": ShieldCheck, "지자체 자산·정책": Boxes, "작업·신고": ClipboardList, "지자체 운영 조회": ChartColumn,
-  "중앙 테넌트": Landmark, "중앙 운영·정책": SlidersHorizontal, "운영 대시보드": LayoutDashboard,
-  "운영시간": Clock3, "헬스체크": ShieldCheck, "트래픽 분석": ArrowLeftRight, "서킷 브레이커": Network, "장애 이력": Activity,
+  "전국 운영 현황": LayoutDashboard, "참여 지자체": Landmark, "대표·담당자 계정": ShieldCheck,
+  "지역별 자전거": Bike, "지역별 신고 현황": ClipboardList, "플랫폼 약관 관리": FileText,
+  "현장 운영": Gauge, "운영 준비": Boxes, "담당자 계정": ShieldCheck, "기사 계정": Users, "대여소 관리": MapPin,
+  "비콘 점검": Radio, "자전거 관리": Bike, "현장 지도·재고": MapPinned, "센터·기사 관할": Wrench,
+  "재배치·기사 배정": Truck, "신고·회수": ClipboardList, "운영 정책": FileText,
 };
 
-export function OperationsShell({ children }: { children: React.ReactNode }) {
+export function OperationsShell({ profile, children }: { profile: Profile; children: React.ReactNode }) {
   const pathname = usePathname();
-  const router = useRouter();
-  const [account, setAccount] = useState<MockAccount | null>(null);
+  const [busy, setBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const sidebar = useRef<HTMLElement>(null);
   const workspace = useRef<HTMLDivElement>(null);
-  const hasAccess = Boolean(account && pathname.split("/")[1] === accountHome(account).slice(1));
-  const screen = screenForPath(pathname);
-  const navigation = screen ? navigationFor(screen.role, pathname) : null;
-  const grouped = Boolean(navigation?.tabs.length);
-
-  useEffect(() => {
-    function checkAccount() {
-      try {
-        const session = readSession();
-        if (!session) {
-          setAccount(null);
-          router.replace(readPendingAccount() ? "/first-password" : "/login");
-        } else if (pathname.split("/")[1] !== accountHome(session).slice(1)) {
-          setAccount(null);
-          router.replace(accountHome(session));
-        } else setAccount(session);
-      } catch {
-        // The auth helpers deliberately surface blocked browser storage.
-        setAccount(null);
-        router.replace("/login");
-      }
-    }
-    checkAccount();
-    window.addEventListener("pageshow", checkAccount);
-    return () => window.removeEventListener("pageshow", checkAccount);
-  }, [pathname, router]);
+  const menus = menusFor(profile).map(menu => ({ label: menu.title, href: menu.path, active: menu.path === pathname }));
+  const active = menus.find(menu => menu.active)?.label;
+  const home = accountHome(profile);
+  const local = home === "/seoul";
+  const national = home === "/national";
+  const platform = home === "/platform";
+  const organization = local ? "지자체 " + profile.tenantId : national ? "행정안전부" : "모두타 운영센터";
+  const roleName = roles[profile.roleCode];
+  const grouped = !platform;
 
   useEffect(() => {
     setMenuOpen(false);
@@ -59,7 +44,7 @@ export function OperationsShell({ children }: { children: React.ReactNode }) {
     const panel = sidebar.current;
     const background = workspace.current;
     const opener = menuButton.current;
-    if (!menuOpen || !hasAccess || !panel || !background) return;
+    if (!menuOpen || !panel || !background) return;
 
     // Keep the desktop rail non-modal; match the CSS breakpoint exactly.
     const mobile = window.matchMedia("(max-width: 900px)");
@@ -111,35 +96,24 @@ export function OperationsShell({ children }: { children: React.ReactNode }) {
       // On desktop the opener is hidden, and focus may remain in the rail.
       if (mobile.matches && opener?.isConnected) opener.focus({ preventScroll: true });
     };
-  }, [menuOpen, hasAccess]);
+  }, [menuOpen]);
 
   function logout() {
-    try { signOut(); }
-    catch { /* Storage may be blocked here too; still return to login. */ }
+    if (busy) return;
+    setBusy(true);
     setMenuOpen(false);
-    setAccount(null);
-    router.replace("/login");
+    void signOut(profile);
   }
-
-  if (!account || pathname.split("/")[1] !== accountHome(account).slice(1)) return null;
-  const national = account.role === "national";
-  const local = account.role === "local";
-  const platform = account.role === "platform";
-  const roleName = { national: "행안부 관리자", local: "지자체 관리자", platform: "플랫폼 운영진" }[account.role];
-  const organization = platform ? "모두타 운영센터" : account.organization;
-  const home = accountHome(account);
-  const menus = (navigation?.menus ?? []).map(menu => platform ? { ...menu, label: menu.label === "운영 대시보드" ? "운영 개요" : menu.label === "트래픽 분석" ? "트래픽" : menu.label } : menu);
-  const active = menus.find(menu => menu.active)?.label ?? screen?.name;
 
   return (
     <div className={styles.shell} data-tasks={grouped} data-national={national} data-local={local} data-platform={platform} data-menu-open={menuOpen}>
       {menuOpen && <button type="button" onClick={() => setMenuOpen(false)} tabIndex={-1} aria-label="메뉴 닫기" className={styles.scrim}/>}
       <aside ref={sidebar} id="operations-menu" className={styles.sidebar} role={menuOpen ? "dialog" : undefined} aria-modal={menuOpen ? true : undefined} aria-label="운영 메뉴" tabIndex={-1}>
-        <Link className={styles.brand} href={home} onClick={() => setMenuOpen(false)} aria-label={"모두타 " + account.organization + " 운영 홈"}>
+        <Link className={styles.brand} href={home} onClick={() => setMenuOpen(false)} aria-label={"모두타 " + organization + " 운영 홈"}>
           <span className={styles.wordmark}><Image src="/brand/moduta-transparent.svg" alt="모두타" width={589} height={137} priority unoptimized /></span>
         </Link>
         <button className={styles.closeMenu} onClick={() => setMenuOpen(false)} aria-label="메뉴 닫기"><X size={18}/></button>
-        <div className={styles.scope}>{platform ? <><strong>플랫폼 운영센터</strong><span>관리자 웹</span></> : !national ? <span>지자체 관리</span> : <><strong>{account.organization}</strong><span>관리자 웹</span></>}</div>
+        <div className={styles.scope}>{platform ? <><strong>플랫폼 운영센터</strong><span>관리자 웹</span></> : !national ? <span>지자체 관리</span> : <><strong>{organization}</strong><span>관리자 웹</span></>}</div>
         <nav className={styles.nav} aria-label="주 내비게이션">
           {menus.map(menu => {
             const Icon = icons[menu.label as keyof typeof icons];
@@ -153,7 +127,7 @@ export function OperationsShell({ children }: { children: React.ReactNode }) {
         <div className={styles.sidebarEnd}>
           <strong className={styles.accountRole}>{roleName}</strong>
           <span className={styles.accountOrganization}>{organization}</span>
-          <button type="button" onClick={logout} className={styles.logout}><LogOut size={15} aria-hidden="true"/><span>로그아웃</span></button>
+          <button type="button" disabled={busy} onClick={logout} className={styles.logout}><LogOut size={15} aria-hidden="true"/><span>로그아웃</span></button>
         </div>
       </aside>
       <div ref={workspace} className={styles.workspace}>
@@ -161,19 +135,15 @@ export function OperationsShell({ children }: { children: React.ReactNode }) {
           <button ref={menuButton} className={styles.openMenu} onClick={() => setMenuOpen(true)} aria-label="메뉴 열기" aria-expanded={menuOpen} aria-controls="operations-menu" aria-haspopup="dialog"><Menu size={18}/></button>
           {platform ? <>
             <Link className={styles.crumb} href={home}>플랫폼 운영센터</Link><ChevronRight size={12}/><strong>{active}</strong>
-            <span className={styles.asOf}>시연 데이터</span>
-          </> : grouped || national ? <>
-            <Link className={styles.homeLink} href={home} aria-label="운영 홈으로"><PanelLeft size={18}/></Link>
-            <Link href={home}>{national ? account.organization : "관리자 웹"}</Link><ChevronRight size={12}/><strong>{active}</strong>
-            <span className={styles.organization}><Landmark size={20}/>{account.organization}</span>
+            <span className={styles.asOf}>{roleName}</span>
           </> : <>
-            <Link className={styles.crumb} href={home}>모두타 관리자 웹 <span>/</span> 플랫폼 운영센터</Link><ChevronRight size={12}/><strong>{active}</strong>
-            <span className={styles.asOf}>{platform ? "시연 데이터　 ·　 12.07 10:30 KST 기준" : "예시 데이터　·　" + (account.role === "national" ? "2026년 11월 기준" : "12월 7일 09:00 기준")}</span>
+            <Link className={styles.homeLink} href={home} aria-label="운영 홈으로"><PanelLeft size={18}/></Link>
+            <Link href={home}>{national ? organization : "관리자 웹"}</Link><ChevronRight size={12}/><strong>{active}</strong>
+            <span className={styles.organization}><Landmark size={20}/>{organization}</span>
           </>}
         </header>
         <main className={styles.content}>
           {children}
-          {grouped && <footer className={styles.footer}><span>예시 데이터</span><time dateTime="2026-12-03T09:00:00+09:00">2026.12.03　09:00 기준</time></footer>}
         </main>
       </div>
     </div>

@@ -278,8 +278,11 @@ test("query normalization keeps single and omitted id; rejects repeated id and t
 test("all five actual auth page adapters safely normalize query arrays", async () => {
   const query = queryModule();
   // Only page props are inspected. Do not mount or claim to test the leaf views.
+  const access = {};
+  vm.runInNewContext(transpile("src/lib/admin/access.ts"), { exports: access }, { filename: "src/lib/admin/access.ts" });
   const imports = {
     "@/lib/auth-query": query,
+    "@/lib/admin/access": access,
     "react/jsx-runtime": jsxRuntime,
     "@/components/auth/Login": { Login: "Login" },
     "@/components/auth/PasswordForm": { PasswordForm: "PasswordForm" },
@@ -303,6 +306,11 @@ test("all five actual auth page adapters safely normalize query arrays", async (
     for (const [value, expected] of [["sd.operator", "sd.operator"], [undefined, undefined], [["sd.operator", "sd.admin"], undefined]]) {
       const rendered = await exports.default({ searchParams: Promise.resolve({ [key]: value }) });
       assert.equal(rendered.props[prop], expected, `${route} prop ${prop}`);
+    }
+    if (route === "login") {
+      const result = await exports.default({ searchParams: Promise.resolve({ notice: "unconfirmed" }) });
+      assert.match(result.props.notice, /서버 로그아웃을 확인할 수 없습니다/);
+      assert.doesNotMatch(result.props.notice, /로그아웃 완료|로그아웃했습니다/);
     }
     if (route === "forgot-password/sent") {
       const rendered = await exports.default({ searchParams: Promise.resolve({ id: ["sd.admin", "sd.operator"], token: ["one", "two"] }) });

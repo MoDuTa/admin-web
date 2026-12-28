@@ -1,73 +1,84 @@
-# 모두타 관리자 웹 목업
+# 모두타 관리자 웹
 
-`mockup/admin-web`은 현재 로컬에서 시연하는 행안부·지자체·플랫폼 운영진의 클릭형 목업 전체를 공유하는 브랜치입니다. Next.js App Router, TypeScript, Tailwind CSS와 기존 UI 컴포넌트를 사용합니다. 실제 API·메일 서버·백엔드 환경 변수 없이 실행됩니다.
+행정안전부, 지자체, 플랫폼 운영진을 위한 Next.js 관리자 웹입니다. 지원 범위, API 번호, 미구현 항목과 검증 이력은 [관리자 웹 개발 기록](docs/admin-web-progress.md)에 정리했습니다.
 
 ## 로컬 실행
 
-Node.js 22 (`.nvmrc`)에서 실행합니다.
+Node.js 22(`.nvmrc`)와 접근 가능한 Gateway, 관리자 계정이 필요합니다. 환경 파일이 없을 때 예시를 복사하고 실제 환경에 맞게 값을 설정합니다.
 
 ```bash
-git clone --branch mockup/admin-web https://github.com/MoDuTa/admin-web.git
-cd admin-web
 npm ci
+cp -n .env.example .env.local
 npm run dev
 ```
 
-[http://localhost:3000/login](http://localhost:3000/login)을 엽니다. 이미 저장소가 있다면 `git fetch origin` 후 `git switch mockup/admin-web`으로 전환합니다.
+[관리자 로그인](http://localhost:3000/login)에서 발급받은 관리자 ID로 접속합니다. 인증에 실패하면 오류가 표시됩니다. 기존 시연 계정과 브라우저에 저장한 비밀번호는 사용하지 않습니다.
+
+## 배포 및 세션 설정
+
+아래 값은 Next 서버의 실행 시점에 전달합니다. 브라우저 환경 변수와 Docker 빌드 인자에는 넣지 않습니다.
+
+| 서버 환경 변수 | 로컬 | 배포 환경 |
+| --- | --- | --- |
+| `ADMIN_WEB_LOCAL_MODE` | 예시 파일은 `true`이며 두 주소 모두 루프백이어야 합니다. | 생략 또는 `false` |
+| `ADMIN_PLATFORM_PREVIEW` | 기본 false. 로컬 모드에서만 true 허용 | 생략 또는 false |
+| `MODUTA_GATEWAY_URL` | `http://127.0.0.1:8080` | `http://gateway.central:8080` 필수. 경로·끝 슬래시 제외 |
+| `ADMIN_WEB_ORIGIN` | `http://localhost:3000` | 사용자 브라우저의 HTTPS 원점 필수. 끝 슬래시 제외 |
+| `TRUST_CLOUDFRONT_VIEWER_ADDRESS` | 기본 `false`로 루프백 모의 주소 사용 | 기본 `false`이면 로그인 차단. CloudFront 덮어쓰기와 직접 접근 차단, Gateway 신뢰 조건 합의 후에만 `true` |
+| `ADMIN_SESSION_REDIS_URL` | 단일 프로세스는 공란, 로컬 공유 시험은 격리한 `redis://127.0.0.1:6379/0` | 미설정 |
+| `ADMIN_SESSION_REDIS_HOST`, `ADMIN_SESSION_REDIS_PORT` | 로컬 URL과 혼용 금지 | 공통 ElastiCache 쓰기 DNS 필수, 포트 기본 6379 |
+| `ADMIN_SESSION_REDIS_USERNAME` | 로컬 URL과 혼용 금지 | 전용 ACL 사용자 필수. default 사용 금지 |
+| `ADMIN_SESSION_REDIS_PASSWORD`, `ADMIN_SESSION_ENCRYPTION_KEY` | 로컬 Redis도 암호화 키 필요 | Vault `moduta/demo/admin-web.central`에서 Secret으로 각각 주입. 두 Pod 동일 값 |
+
+브라우저의 인증·업무 요청은 같은 출처의 `POST /internal/admin/{login,logout,session,password,run,ready}`로 보냅니다. Next가 Gateway 경로에 `/api`를 한 번 붙입니다. ACC-11은 보호 요청의 401 `GWY_TOKEN_EXPIRED`에만 서버가 실행합니다. 최초 변경 후 `/ready`에서 현재 소속의 `GET /api/admin/tenant/tenants/{tenantId}`를 즉시 확인하고 403 `GWY_READY_CHECK_PENDING`이면 약 10초 후 다시 확인합니다. 같은 소속 200에서 기존 세션을 유지합니다. 이 경로와 로그인·세션 응답은 캐시하지 않습니다.
+
+배포 Redis 연결에는 TLS 1.2 이상과 서버 인증서·호스트 이름 검증을 사용합니다. [확정한 명령 권한](https://github.com/MoDuTa/backend/issues/212)은 `on ~admin-web:* -@all +get +set +del +eval`입니다. AES-256-GCM 키는 독립적인 32바이트 난수의 표준 Base64 44자로, 패딩을 포함하고 줄바꿈을 제외합니다. 두 Pod가 동시에 같은 버전을 사용해야 합니다. 키 변경 및 이전 키 영역에서 전환할 때 재로그인을 안내합니다. 토큰·비밀번호·키를 로그나 저장소에 넣지 마세요. 세션과 갱신 잠금은 한 키에서 절대 만료와 30초 갱신 기한을 지킵니다. Redis 장애는 이용을 차단합니다. 메모리 세션은 로컬 모드를 명시하고 Redis 설정이 없을 때만 사용합니다.
+
+### 배포 전 전송 보호와 로그아웃 점검
+
+내부 Gateway 주소의 HTTP 연결에는 애플리케이션 계층 암호화가 없습니다. 클러스터 DNS와 Redis TLS만으로는 Next와 Gateway 사이의 관리자 비밀번호 및 Bearer 토큰을 보호할 수 없습니다. 이 구간에 상호 인증과 전송 암호화가 적용되는지 인프라·Gateway 담당자와 검증한 뒤 로그인 트래픽을 허용하세요. [Gateway Service](https://github.com/MoDuTa/infra/blob/bc13212a0812a4f5f0062f5267e168aa02a22f93/kubernetes/common/gateway/service.yaml#L5-L13)는 HTTP 8080을 사용합니다. 저장소에서는 mTLS 등 동등한 전송 보호를 확인하지 못했습니다. 배포 전에 통신 상대 인증, 전송 암호화와 평문 우회 차단을 확인해야 합니다. 보호 수단이 없다면 Gateway의 TLS 지원과 호출 주소를 먼저 협의해야 합니다.
+
+### 세션 유효성 확인
+
+[백엔드 #271](https://github.com/MoDuTa/backend/issues/271)에서 2026-12-28에 확정한 `GET /api/me/gateway/sessions/current`를 Next 서버가 Bearer 인증으로 호출합니다. 초안의 `data.valid`는 `data.isValid`로 변경됐습니다. HTTP 200이고 `data.isValid === true`일 때만 기존 권한으로 접근을 허용합니다. 구형 응답, 잘못된 JSON·자료형, 200 이외의 2xx, 미배포 404와 일시 장애는 보호 화면을 차단하고 기존 세션으로 다시 확인하도록 안내합니다. Account 내부 API나 시민 전용 API로 우회하지 않습니다.
+
+2026-12-28에 [백엔드 PR #278](https://github.com/MoDuTa/backend/pull/278)이 `develop`에 병합되어 #271이 종료됐습니다. 관리자 웹은 로컬 모의 Gateway와 Chrome에서 7개 역할, 구형 응답 차단 및 재확인, 세션 종료 감지를 검증했습니다. 실제 Gateway와 Account를 연결한 관리자 웹 검증은 아직 남아 있습니다. [검증 기록](docs/admin-web-progress.md#세션-유효성-및-예외-처리)을 참고하세요.
+
+최초 진입과 새로고침은 서버에서 확인합니다. 이후 브라우저는 탭 복귀, 뒤로가기 캐시 복원, 활성 상태에서 60초마다 `POST /internal/admin/session`을 호출합니다. 비활성 탭에서는 주기 확인을 중단하고, 최근 업무 요청이 성공하면 다음 확인을 미룹니다. 준비 대기 중에는 소속 지자체 조회만 사용합니다. 세션이 만료된 서버 화면은 `GET /internal/admin/expired`를 거쳐 더 이상 유효하지 않은 쿠키만 정리합니다. 세션 확인의 성공·오류 응답 모두 `Cache-Control: no-store`를 적용합니다. 확인만으로 토큰을 교체하거나 세션 만료 시각을 연장하지 않습니다.
+
+### 로그아웃과 장애 복구
+
+- 새 로그인마다 임의 식별자로 구분된 HttpOnly 쿠키를 사용합니다. 기존 단일 쿠키 형식에서 전환할 때는 다시 로그인해야 합니다. HTTPS 환경에서는 Secure와 SameSite Strict를 적용합니다.
+- 최초 비밀번호 변경 후 이전 세션의 승계 참조와 새 세션을 Redis에 함께 기록합니다. 변경 전 세션은 최대 60초 동안 직접 승계된 세션의 종료에만 사용할 수 있습니다. 먼저 로그아웃 요청이 기록되면 변경 담당 서버도 종료 처리를 이어받습니다.
+- Redis가 응답하지 않으면 3.5초에 해당 명령을 실패시키고, 응답 대기 중 5초간 데이터가 없으면 연결을 폐기합니다. 다음 요청에서 다시 연결하고 AUTH를 수행합니다. 처리 중이던 명령은 자동 재전송하지 않습니다.
+- 로그아웃을 접수하면 웹 접근과 갱신을 차단하고 AES-256-GCM으로 암호화한 종료 전용 기록을 남깁니다. 처리 서버의 권한은 최대 35초입니다. 담당 서버가 중단되면 유효한 재요청을 받은 다른 서버가 남은 시간 동안 종료를 이어받을 수 있습니다.
+- 재시도는 최초 요청부터 **최대 60초**이며 세션 절대 만료나 승계 기한이 더 이르면 그 시각까지입니다. 재시도로 연장되지 않습니다. 로그인 화면에서 직접 다시 시도하세요. 저장소 장애 시에는 로그아웃 경로 전용 HttpOnly 복구 쿠키를 사용합니다. 응답 자체를 받지 못했다면 최초 탭의 컨텍스트와 원래 쿠키가 필요합니다. 주소의 프래그먼트만으로 다른 로그인 세션을 종료할 수 없습니다.
+- ACC-12는 유효한 Access를 사용합니다. 만료되면 같은 세션의 현재 Refresh로 종료만 요청합니다. 전송 중 만료나 연결 실패 시 한 번만 재시도합니다. `ENDED`가 확인되지 않으면 기기나 서버에서 로그아웃이 끝났다고 안내하지 않습니다.
+- Redis에 최초 요청을 기록하지 못하면 기존 세션이 만료되거나 Gateway가 거부할 때까지 남을 수 있습니다. 재요청이 없거나 복구 기한이 지나면 Account 종료를 보장할 수 없습니다.
+
+## 플랫폼 화면 확인
+
+행안부와 지자체의 기존 목업 소스와 디자인 자산을 보존합니다. `/national`과 `/seoul`의 미연동 업무는 준비 상태로 표시하고 실제 계정·자산·운영 기능은 후속 PR에서 개발합니다. 미리보기 설정은 ROOT에만 적용합니다.
+
+ROOT로 인증하면 `/platform`의 운영 개요와 `/platform/uptime`의 지자체별 운영시간을 볼 수 있습니다. 데이터 제공 전에는 카드와 차트 영역에 연동 준비 상태를 표시합니다. 기존 시연 화면은 두 원점이 루프백인 로컬 서버에서 `ADMIN_WEB_LOCAL_MODE=true`, `ADMIN_PLATFORM_PREVIEW=true`로 설정하고 재시작한 후 확인합니다. 로그인과 권한 검사는 동일합니다. 브라우저 검사에서는 격리된 모의 Gateway로 실제 계정 없이 두 표시 모드를 확인합니다.
+
+## 검증
 
 ```bash
 npm run lint
+npx --no-install tsc --noEmit
+npm test
+node --test scripts/review-auth-regression.cjs scripts/platform-monitoring-regression.cjs
+node scripts/review-workspace-regression.cjs
+python3 -B ci/checks.py
 npm run build
-npm run start
+npm run test:browser
+sh scripts/check-session-redis.sh
 ```
 
-개발 출력은 `.next-dev`, 프로덕션 빌드 출력은 `.next`입니다. Webpack 기반 `next build`와 원격 develop의 standalone·Docker·CI 설정을 함께 사용합니다.
+Python 검사는 3.11 이상을 사용합니다. 브라우저 검사는 설치된 Chrome, 빌드된 standalone 서버와 테스트 전용 로컬 HTTP Gateway를 사용합니다. 격리된 테스트용 Redis 주소를 `ADMIN_SESSION_REDIS_URL=redis://127.0.0.1:포트`로 주고 실행하면 두 Next 서버 사이의 갱신과 로그아웃도 확인합니다. Redis 검사는 Docker에서 호스트 포트 없이 임시 Redis 7.2와 Node 22를 띄워 ACL, 만료, 암호화, 동시 갱신, 연결 단절과 프로세스 강제 종료를 확인합니다. 실제 Gateway·ElastiCache·CloudFront 검증은 별도입니다. 개발 출력은 `.next-dev`, 프로덕션 출력은 `.next`입니다.
 
-## 테스트 계정
-
-| 역할 | 로그인 ID | 비밀번호 | 소속 | 첫 화면 |
-| --- | --- | --- | --- | --- |
-| 행안부 관리자 | `central.ops` | `1234` | 행정안전부 | `/national` |
-| 지자체 관리자 | `sd.operator` | `1234` | 서울특별시 | `/seoul` |
-| 플랫폼 운영진 | `platform.ops` | `1234` | 모두타 운영센터 | `/platform` |
-
-ID로 역할과 소속을 판단합니다. 최초 비밀번호 변경용 계정은 `central.first`, `sd.admin`, `platform.first`이고 임시 비밀번호는 `Temp!2026`입니다. 변경 완료 후 각 역할의 첫 화면으로 이동합니다. 비밀번호 변경 규칙은 기존 목업 그대로입니다.
-
-업무 이메일은 계정 ID 뒤에 `@moduta.example`을 붙입니다. 비밀번호 재설정은 **비밀번호를 잊으셨나요? → 링크 요청 → 메일 발송 안내의 모의 링크 → 새 비밀번호 → 저장 완료**로 시연합니다. 실제 메일은 발송하지 않습니다.
-
-로그인은 탭의 sessionStorage, 비밀번호 변경·등록·배정은 브라우저의 localStorage에 저장됩니다. 기존에 비밀번호를 바꾼 계정은 변경한 값을 사용합니다. 초기 데이터로 시연하려면 새 비공개 브라우징 세션을 사용하세요. `localhost`와 `127.0.0.1`은 서로 다른 저장소를 사용합니다. 개인 브라우저 저장소는 브랜치에 포함되지 않습니다.
-
-## 전체 목업 범위와 대표 흐름
-
-- **공통 인증:** 역할별 로그인, 최초 변경, 재설정 전체 과정. 로그인은 한강 자전거 사진, 비밀번호 화면은 로고가 포함된 지도 SVG를 사용합니다.
-- **행안부:** 전국 운영 현황, 참여 지자체, 이용 통계, 데이터 연동, 마일리지 예산·지급 기준, 약관. 도시 단위 테넌트 등록·연동 준비·활성화·상태 변경·대표 계정 재발급과 7개 고정 메뉴를 포함합니다.
-- **지자체:** 현장 운영, 재고·이용·정산, 재배치·작업·신고·보정, 자산·정책, 권한·계정과 5개 고정 메뉴를 포함합니다.
-- **플랫폼:** 밝은 서비스 모니터링, 운영시간, 헬스체크, 트래픽 분석, 서킷 브레이커, 장애 이력과 기존 6개 메뉴를 포함합니다.
-- **공통 작업:** 표의 행 선택·상세·검색·필터·탭·등록·수정·배정. ActionDialog의 배경 스크롤 잠금, 가운데 폼 스크롤, 닫기 후 위치·포커스 복원을 포함합니다.
-- **기존 출입 관리 예시:** `/access`에 보존했습니다.
-
-행안부는 **참여 지자체 → 테넌트 등록**에서 새 도시를 입력해 목록·상세를 확인합니다. 등록 직후 상태는 기존 목업의 **준비 중**을 유지합니다.
-
-지자체는 **서울시 현장 운영 → 지금 처리할 일의 뚝섬역·서울숲 6대 배차 → 기사·차량 배정**에서 **서준호 / 성동 02호**를 선택합니다. 성수역 상차 6대, 뚝섬역 하차 4대, 서울숲 하차 2대가 목록·상세·작업 관리에 반영되고 새로고침 뒤에도 유지됩니다.
-
-플랫폼은 `/platform`에서 **서울 기본 → 감지 시각 보기(10:28) → 현재 시각으로 → 대전 → 서울**을 누릅니다. 수치·차트 선택선과 점·오른쪽 정보·장애 기록이 함께 바뀝니다. [모니터링 시안·데이터 설명](docs/platform-monitoring.md)을 참고하세요. 헬스체크의 도시 선택, 트래픽 분석의 기간·서비스 전환도 포함합니다.
-
-## 코드·자산과 검증 기록
-
-| 위치 | 내용 |
-| --- | --- |
-| `src/app/(auth)/`, `src/components/auth/` | 인증 화면과 공통 이미지 패널 |
-| `src/app/(operations)/`, `src/components/dashboards/` | 세 역할의 전체 라우트와 대시보드 |
-| `src/components/operations/` | 운영 셸, 탭, 표·상세, 공통 대화상자, 모니터링 |
-| `src/lib/` | 전체 Figma fixture, 역할·라우트 매핑, 도시 테넌트, 목업 계정·저장소·시계열 |
-| `public/auth/riverside-bicycle.jpg` | 로그인 왼쪽 사진 |
-| `public/moduta-auth-map.svg` | 비밀번호 화면의 지도와 로고 |
-| `public/brand/moduta-transparent.svg` | 운영 화면의 투명 로고 |
-| `public/fonts/` | 로컬 한글 폰트와 라이선스 |
-
-[Figma 프레임별 구현 대조표](docs/figma-coverage.md), [전체 목업 검증 기록](docs/qa/full-mockup/results.md), [밝은 플랫폼 화면 캡처](docs/qa/platform-monitoring/results.md)를 제공합니다. 과거 인증 검증은 `docs/qa/2026-12-08/`에 날짜별로 보존합니다.
-
-빌드 산출물, node_modules, .DS_Store, 환경 변수·비밀값과 개인 편집기 변경은 공유 변경에 포함하지 않습니다.
+기존 디자인과 시연 기록은 [Figma 대조표](docs/figma-coverage.md), [기존 목업 검증](docs/qa/full-mockup/results.md), [모니터링 시안](docs/platform-monitoring.md)에 있습니다. 과거 화면의 시연 절차는 현재 API 연동 결과와 구분합니다. 공통 이미지와 한글 글꼴은 `public/auth/`, `public/brand/`, `public/moduta-auth-map.svg`, `public/fonts/`를 사용합니다.
 
 ## 협업과 검증
 
