@@ -16,7 +16,9 @@ export function values(form: HTMLFormElement): Record<string, string> {
 }
 
 export function uncertain(error: unknown) {
-  return !(error instanceof RequestError) || !error.status || error.status >= 500 || error.code === "ACC_RESULT_UNCONFIRMED";
+  return !(error instanceof RequestError) || !error.status || error.status >= 500 ||
+    (error.status >= 200 && error.status < 300) || error.status === 401 ||
+    ["ADMIN_CONTEXT", "GWY_TENANT_MISMATCH", "ACC_RESULT_UNCONFIRMED"].includes(error.code);
 }
 
 function businessError(error: unknown) {

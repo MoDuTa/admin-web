@@ -26,6 +26,9 @@ const messages: Record<string, string> = {
   ADMIN_NETWORK: "Gateway와 연결할 수 없습니다. 잠시 후 다시 확인해 주세요.",
   ADMIN_TIMEOUT: "응답 시간이 초과됐습니다. 다시 제출하기 전에 처리 결과를 확인해 주세요.",
   ADMIN_EXPIRED: "로그인 시간이 만료됐습니다. 다시 로그인해 주세요.",
+  ADMIN_STAFF_PENDING: "미확인 요청이 있습니다. 처리 결과를 먼저 확인해 주세요.",
+  ADMIN_STAFF_INPUT: "처음 제출한 내용과 다릅니다. 기존 입력을 확인해 주세요.",
+  ADMIN_STAFF_LOGIN: "요청 내역을 확인하려면 다시 로그인해 주세요.",
   ADMIN_CONTEXT: "로그인 정보가 변경됐습니다. 다시 접속해 주세요.",
 };
 
@@ -54,7 +57,7 @@ export type RequestSpec = {
   key?: string;
   viewer?: string;
 };
-export type Payload = { data: unknown; page?: { nextCursor?: string | null; size?: number }; [k: string]: unknown };
+export type Payload = { httpStatus: number; data: unknown; page?: { nextCursor?: string | null; size?: number }; [k: string]: unknown };
 
 function loopbackOrigin(value: string | undefined) {
   if (!value) return false;

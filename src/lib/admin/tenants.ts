@@ -92,7 +92,7 @@ export type TenantDetail = Tenant & {
   mapBounds: { southLatitude: number; northLatitude: number; westLongitude: number; eastLongitude: number };
   version: number; availableActions: string[]; registrationDocument?: { documentNo: string; receivedOn: string };
   statusReason?: string; deploymentJobId?: string; deploymentFailureReason?: string;
-  pendingRequest?: { requestId: string; requestType: string; submittedAt: string };
+  pendingRequest: { requestId: string; requestType: string; submittedAt: string } | null;
   reservation?: { targetStatus: string; effectiveAt: string };
   flags: Record<string, boolean>;
 };
@@ -149,6 +149,19 @@ export function pastRecords(comparison: Comparison) {
 }
 
 type RequestType = keyof typeof requestTypes;
+export type ActivationRetry = {
+  requestType: RequestType;
+  args: {params: {tenantId: string}; body: {reason: string}; key: string};
+};
+
+export function canRetryActivation(profile: Profile, detail: TenantDetail, retry: ActivationRetry) {
+  return profile.sessionType === "NORMAL" && profile.roleCode === "TENANT_MASTER" &&
+    detail?.tenantId === profile.tenantId && detail.tenantId === retry.args.params.tenantId &&
+    detail.operationStatus === (retry.requestType === "ACTIVATE" ? "READY" : "PAUSED") &&
+    detail.pendingRequest === null && Array.isArray(detail.availableActions) &&
+    detail.availableActions.includes("PRECHECK") && detail.availableActions.includes("SUBMIT_REQUEST");
+}
+
 export type Readiness = {
   requestType: RequestType; isPassed: boolean; checkedAt: string; isMigrationTarget: boolean | null;
   items: { itemCode: string; result: string; measuredCount: number | null; reasonCode: string | null;

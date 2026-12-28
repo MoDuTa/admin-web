@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { roles, validTenant, type Profile, type Role } from "@/lib/admin/access";
 import { call, requestId, RequestError } from "@/lib/admin/client";
-import { tenantActions, tenantForm, pastRecords, statuses, type Comparison, type Tenant, type TenantDetail } from "@/lib/admin/tenants";
+import { uuid7 } from "@/lib/admin/commands";
+import { tenantActions, tenantForm, pastRecords, statuses, type ActivationRetry, type Comparison, type Tenant, type TenantDetail } from "@/lib/admin/tenants";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Credential, date, Dialog, Facts, uncertain, useMutation, usePages, useRead, values, type Issued } from "./AccountParts";
 import { ActivationTools, TenantWorkspace } from "./TenantRequests";
@@ -50,13 +51,19 @@ function Representative({ profile, tenantId }: { profile: Profile; tenantId: str
   return data.isIssued ? <Facts items={{ "대표 관리자": data.name, "로그인 ID": data.loginId }} /> : <p>대표 계정이 아직 발급되지 않았습니다.</p>;
 }
 
-function Details({ profile, tenantId, edit, issue, submitting, setSubmitting }: {
-  submitting?: boolean; setSubmitting?: (busy: boolean) => void;
+function Details({ profile, tenantId, edit, issue, submitting, setSubmitting, active = true }: {
+  active?: boolean; submitting?: boolean; setSubmitting?: (busy: boolean) => void;
   profile: Profile; tenantId: string; edit?: (detail: TenantDetail) => void; issue?: (detail: TenantDetail) => void;
 }) {
   const { data, feedback, refresh } = useRead<TenantDetail>(profile, profile.tenantId ? "ownTenant" : "tenantDetail",
-    { params: { tenantId } });
+    { params: { tenantId } }, false, active);
   const [submitted, setSubmitted] = useState("");
+  const [retry, setRetry] = useState<ActivationRetry>();
+  useEffect(() => {
+    // TNT-02 can confirm a pending request but cannot identify its idempotency key.
+    if (retry && data?.tenantId === retry.args.params.tenantId && data.pendingRequest &&
+        uuid7.test(data.pendingRequest.requestId)) setRetry(undefined);
+  }, [data, retry]);
   const [tab, setTab] = useState<"overview" | "history" | "master">("overview");
   if (feedback) return feedback;
   if (!data || data.tenantId !== tenantId || !data.mapBounds || !data.flags || !Array.isArray(data.availableActions)) {
@@ -68,7 +75,10 @@ function Details({ profile, tenantId, edit, issue, submitting, setSubmitting }: 
   return <>
     <h2>{data.tenantName} · {tenantId}</h2>
     <div className="toolbar">
-      <button aria-pressed={tab === "overview"} onClick={() => setTab("overview")}>기본 정보</button>
+      <button aria-pressed={tab === "overview"} onClick={() => {
+        if (tab !== "overview" && profile.tenantId) refresh();
+        setTab("overview");
+      }}>기본 정보</button>
       <button disabled={submitting} aria-pressed={tab === "history"} onClick={() => setTab("history")}>작업 이력</button>
       {!profile.tenantId && <button aria-pressed={tab === "master"} onClick={() => setTab("master")}>대표 계정</button>}
       <button disabled={submitting} onClick={refresh}>새로고침</button>
@@ -89,7 +99,7 @@ function Details({ profile, tenantId, edit, issue, submitting, setSubmitting }: 
           "정책 저장": flag("isPolicySaveAllowed"), "대여": flag("isRentalAllowed"),
           "이용권 구매": flag("isPurchaseAllowed"), "지도 표시": flag("isMapVisible"), "선택 목록": flag("isSelectable") }} />
         {setSubmitting && <ActivationTools profile={profile} detail={data} submitted={submitted} refresh={refresh} setSubmitting={setSubmitting}
-          onSubmitted={id => { setSubmitted(id); refresh(); }} />}
+          retry={retry} setRetry={setRetry} onSubmitted={id => { setSubmitted(id); refresh(); }} />}
         <p className="muted mt-4">{unavailable}</p>
       </>}
     <div className="toolbar">
@@ -279,7 +289,7 @@ function TenantIndex({ profile, active }: { profile: Profile; active: boolean })
       </Table> : <p className="muted">조건에 맞는 지자체가 없습니다.</p>)}
       {controls}
       {active && selected && !edit && !issue && <Dialog title="참여 지자체 상세" onClose={() => select("")}>
-        <Details profile={profile} tenantId={selected} edit={setEdit} issue={setIssue} />
+        <Details key={selected} profile={profile} tenantId={selected} edit={setEdit} issue={setIssue} />
       </Dialog>}
       {active && issue && <IssueMaster profile={profile} detail={issue} close={close} />}
     </section>
@@ -294,9 +304,10 @@ export function Preparation({ profile }: { profile: Profile }) {
   const [submitting, setSubmitting] = useState(false);
   const tenantId = profile.tenantId;
   if (!validTenant(tenantId)) return <p role="alert">소속 지자체를 확인할 수 없습니다.</p>;
-  return <TenantWorkspace profile={profile} submitting={submitting}>{active => (active || submitting) &&
+  return <TenantWorkspace profile={profile} submitting={submitting}>{active =>
     <section className="panel">
-      <Details profile={profile} tenantId={tenantId} submitting={submitting} setSubmitting={setSubmitting} />
+      <Details key={tenantId} profile={profile} tenantId={tenantId} active={active || submitting}
+        submitting={submitting} setSubmitting={setSubmitting} />
     </section>}
   </TenantWorkspace>;
 }

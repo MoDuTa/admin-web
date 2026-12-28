@@ -4,7 +4,7 @@ import { object, recoverySeconds, roles, validPassword, validTenant, type Role }
 import { tenantSafe } from "./commands";
 import { ApiError, forbidden, gateway, GATEWAY_TIMEOUT_MS, invalid, malformed, type RequestSpec } from "./gateway";
 import { sessionContext } from "./session-cookie";
-import { checkSessionConfig, publishChange, snapshot, replace, type Session, type Snapshot } from "./session-store";
+import { checkSessionConfig, staffDigest, publishChange, snapshot, replace, type Session, type Snapshot } from "./session-store";
 
 // One 15s Gateway request plus Redis claim/read/finalize and scheduling margin.
 // The lock is embedded in the session and can never outlive its absolute expiry.
@@ -61,7 +61,9 @@ export async function login(previous: string, input: Record<string, unknown>, vi
   // Check store availability before replacing the current Account login.
   if (await snapshot(id)) throw new ApiError(503, "ADMIN_SESSION_STORE");
   const result = await gateway({ path: "/account/logins/admin", method: "POST", body: { loginId, password }, viewer });
-  return install(previous, create(result.data, id), id);
+  const session = create(result.data, id);
+  session.staffOwner = staffDigest("owner", [loginId, session.profile.roleCode, session.profile.tenantId]);
+  return install(previous, session, id);
 }
 
 async function requireSession(id: string, context: unknown, completingChange = false) {
@@ -265,6 +267,7 @@ export async function change(id: string, input: Record<string, unknown>) {
     changed = true;
     const successor = randomBytes(32).toString("base64url");
     const next = create(data.session, successor);
+    next.staffOwner = session.staffOwner;
     if (next.profile.roleCode !== session.profile.roleCode || next.profile.tenantId !== session.profile.tenantId ||
         next.profile.sessionType === "FIRST_CHANGE_RESTRICTED") malformed();
 

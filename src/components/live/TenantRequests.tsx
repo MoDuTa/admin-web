@@ -6,8 +6,8 @@ import { type Profile } from "@/lib/admin/access";
 import { call, requestId, RequestError } from "@/lib/admin/client";
 import { uuid7 } from "@/lib/admin/commands";
 import {
-  decisionResult, requestStates, requestTypes, submission, validActivation, validCheck,
-  type Activation, type ActivationDetail, type Decision, type Readiness, type TenantDetail,
+  canRetryActivation, decisionResult, requestStates, requestTypes, submission, validActivation, validCheck,
+  type Activation, type ActivationDetail, type ActivationRetry, type Decision, type Readiness, type TenantDetail,
 } from "@/lib/admin/tenants";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { date, Dialog, Facts, uncertain, useMutation, usePages, useRead, values } from "./AccountParts";
@@ -54,14 +54,14 @@ function view(requests: boolean, id?: string, replace = false) {
   else window.history.pushState(null, "", url);
 }
 
-export function ActivationTools({ profile, detail, submitted, onSubmitted, refresh, setSubmitting }: {
+export function ActivationTools({ profile, detail, submitted, onSubmitted, refresh, setSubmitting, retry, setRetry }: {
   setSubmitting: (busy: boolean) => void;
+  retry?: ActivationRetry; setRetry: (request?: ActivationRetry) => void;
   profile: Profile; detail: TenantDetail; submitted: string; onSubmitted: (id: string) => void; refresh: () => void;
 }) {
   const {run, pending, error} = useMutation();
   const [check, setCheck] = useState<Readiness>();
   const [reason, setReason] = useState("");
-  const [retryKey, setRetryKey] = useState("");
   const [stale, setStale] = useState(false);
   const [notSubmitted, setNotSubmitted] = useState(false);
   const params = { tenantId: detail.tenantId };
@@ -74,7 +74,9 @@ export function ActivationTools({ profile, detail, submitted, onSubmitted, refre
   if (waiting && uuid7.test(waiting)) return <button onClick={() => view(true, waiting)}>대기 요청 상세</button>;
   if (!type || profile.roleCode !== "TENANT_MASTER" || profile.tenantId !== detail.tenantId ||
       !detail.availableActions?.includes("PRECHECK") || detail.pendingRequest) return null;
-  const canSubmit = detail.availableActions.includes("SUBMIT_REQUEST");
+  if (retry && !canRetryActivation(profile, detail, retry))
+    return <p role="alert">이전 요청의 처리 상태를 확인할 수 없습니다. 지자체 정보와 요청 목록을 다시 확인해 주세요.</p>;
+  const canSubmit = detail.availableActions.includes("SUBMIT_REQUEST") && detail.pendingRequest === null;
   const requestType = type;
   const title = requestTypes[requestType];
 
@@ -86,18 +88,27 @@ export function ActivationTools({ profile, detail, submitted, onSubmitted, refre
     setCheck(data);
   }
   async function submit() {
-    if (!reason.trim()) throw new Error("요청 사유를 입력해 주세요.");
-    const key = retryKey || requestId();
+    if (!retry && !reason.trim()) throw new Error("요청 사유를 입력해 주세요.");
+    const request = retry ?? { requestType, args: { params, body:{reason:reason.trim()}, key:requestId() } };
     setSubmitting(true);
     try {
-      const {data, httpStatus} = await call(profile, "ownActivationSubmit", {params, body:{reason:reason.trim()}, key});
+      if (retry) {
+        const latest = await call<TenantDetail>(profile, "ownTenant", {params});
+        if (latest.httpStatus !== 200 || !canRetryActivation(profile, latest.data, retry)) {
+          if (latest.httpStatus === 200 && latest.data?.tenantId === detail.tenantId &&
+              latest.data.pendingRequest && uuid7.test(latest.data.pendingRequest.requestId)) setRetry();
+          refresh();
+          return;
+        }
+      }
+      const {data, httpStatus} = await call(profile, "ownActivationSubmit", request.args);
       const result = submission(data, httpStatus, requestType);
       setCheck(result.check);
       setNotSubmitted(!result.requestId);
-      setRetryKey("");
+      setRetry();
       if (result.requestId) onSubmitted(result.requestId);
     } catch (e) {
-      if (uncertain(e)) setRetryKey(key);
+      if (uncertain(e)) setRetry(request);
       else if (e instanceof RequestError && e.status === 409) setStale(true);
       throw e;
     } finally {
@@ -107,18 +118,18 @@ export function ActivationTools({ profile, detail, submitted, onSubmitted, refre
   return <section className="mt-4 grid gap-3">
     <div className="toolbar">
       <h3 className="mr-auto">{title} 요청</h3>
-      <button disabled={pending || !!retryKey || stale} onClick={() => void run(inspect)}>사전 점검</button>
+      <button disabled={pending || !!retry || stale} onClick={() => void run(inspect)}>사전 점검</button>
     </div>
     {notSubmitted && <p role="alert">제출 시 점검을 통과하지 못해 요청이 접수되지 않았습니다. 미충족 사유를 확인하고 다시 사전 점검해 주세요.</p>}
     {check && <Check result={check} />}
-    {check?.isPassed && canSubmit && !stale && <form onSubmit={e => {
+    {(check?.isPassed || retry) && canSubmit && !stale && <form onSubmit={e => {
       e.preventDefault();
       void run(submit);
     }} className="grid gap-3">
-      <label>요청 사유<textarea required disabled={pending || !!retryKey} value={reason} onChange={e => setReason(e.target.value)} /></label>
+      <label>요청 사유<textarea required disabled={pending || !!retry} value={retry?.args.body.reason ?? reason} onChange={e => setReason(e.target.value)} /></label>
       <p className="muted">제출할 때 다시 점검합니다. 모든 항목을 통과해야 요청이 접수됩니다.</p>
-      {retryKey && <p>처리 여부가 확인되지 않았습니다. 같은 요청 번호로 다시 시도하거나 요청 목록을 확인해 주세요.</p>}
-      <div className="toolbar"><button className="primary" disabled={pending}>{retryKey ? "동일 요청 재시도" : "요청 제출"}</button></div>
+      {retry && <p>처리 여부가 확인되지 않았습니다. 재시도 시 대기 요청이 없으면 같은 사유와 요청 번호로 제출합니다.</p>}
+      <div className="toolbar"><button className="primary" disabled={pending}>{retry ? "동일 요청 재시도" : "요청 제출"}</button></div>
     </form>}
     {pending && <p role="status">점검 중입니다.</p>}
     {error && <p role="alert">{error}</p>}

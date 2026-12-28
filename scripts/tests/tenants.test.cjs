@@ -197,3 +197,45 @@ test("정책 확정 대기·확인 불가 시 서버가 준 점검 사유를 유
     assert.throws(() => decisionResult("activationAccept",row,{...waiting,requestStatus:"ACCEPTED"},200));
   }
 });
+
+const ready = {...tenant, operationStatus:"READY", pendingRequest:null, availableActions:["PRECHECK","SUBMIT_REQUEST"]};
+const retry = {requestType:"ACTIVATE", args:{params:area, body:{reason:"기존 요청 사유"}, key}};
+
+test("기본 정보 재진입 시 원 요청의 사유와 재시도 버튼을 복원하고 신규 제출은 막는다", t => {
+  const Module = require("node:module");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const ts = require("typescript");
+  const React = require("react");
+  const {renderToStaticMarkup} = require("react-dom/server");
+  const resolve = Module._resolveFilename;
+  t.mock.method(Module, "_resolveFilename", function(name, ...args) {
+    return resolve.call(this, name.startsWith("@/") ? path.resolve(__dirname, "../../src", name.slice(2)) : name, ...args);
+  });
+  require.extensions[".tsx"] = (mod, filename) => mod._compile(ts.transpileModule(fs.readFileSync(filename, "utf8"), {
+    fileName:filename, compilerOptions:{module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2022, jsx:ts.JsxEmit.ReactJSX},
+  }).outputText, filename);
+  t.after(() => { delete require.extensions[".tsx"]; });
+  const {ActivationTools} = require("../../src/components/live/TenantRequests.tsx");
+  const render = (profile,detail) => renderToStaticMarkup(React.createElement(ActivationTools,{profile,detail,retry}));
+  const restored = render(local,ready);
+  assert.match(restored,/기존 요청 사유/);
+  assert.match(restored,/동일 요청 재시도/);
+  assert.doesNotMatch(restored,/요청 제출/);
+  assert.doesNotMatch(render({...local,tenantId:"008"},{...ready,tenantId:"008"}),/기존 요청 사유|동일 요청 재시도/);
+  assert.doesNotMatch(render(local,{...ready,pendingRequest:row}),/기존 요청 사유|동일 요청 재시도/);
+});
+
+test("활성화 재시도는 최신 소속·권한·상태가 맞고 대기 요청이 없을 때만 원문과 원래 키를 사용한다", () => {
+  const {canRetryActivation} = require("../../src/lib/admin/tenants.ts");
+  assert.ok(canRetryActivation(local,ready,retry));
+  const replay = request(local,"ownActivationSubmit",retry.args);
+  assert.equal(replay.key,key);
+  assert.deepEqual(replay.body,{reason:"기존 요청 사유"});
+  for (const patch of [{tenantId:"008"}, {sessionType:"READY_CHECK_PENDING"}, {roleCode:"TENANT_GENERAL"}])
+    assert.equal(canRetryActivation({...local,...patch},ready,retry),false);
+  for (const patch of [{tenantId:"008"}, {pendingRequest:row}, {pendingRequest:undefined}, {pendingRequest:{}},
+    {operationStatus:"PAUSED"}, {operationStatus:"ACTIVE"}, {availableActions:["PRECHECK"]}])
+    assert.equal(canRetryActivation(local,{...ready,...patch},retry),false);
+  assert.ok(canRetryActivation(local,{...ready,operationStatus:"PAUSED"},{...retry,requestType:"RESUME"}));
+});

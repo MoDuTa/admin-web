@@ -11,7 +11,7 @@ const roles = {
   master:"CENTRAL_MASTER", central:"CENTRAL_GENERAL", operator:"ROOT",
   general:"TENANT_GENERAL", account:"ACCOUNT_OPERATOR", billing:"BILLING_OPERATOR",
 };
-const identities = { ...roles, town:"TENANT_MASTER", other:"TENANT_GENERAL", citizen:"CITIZEN", driver:"DRIVER" };
+const identities = { ...roles, town:"TENANT_MASTER", peer:"TENANT_MASTER", other:"TENANT_GENERAL", citizen:"CITIZEN", driver:"DRIVER" };
 
 // Distinct credentials let the stub end one login without affecting another.
 function sessionGateway() {

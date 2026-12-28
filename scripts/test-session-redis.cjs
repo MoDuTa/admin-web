@@ -306,6 +306,37 @@ async function logoutRecovery() {
   await remove(newer.id);
   console.log("PASS actual 60s PXAT expiry, late recovery rejected, new login intact");
 }
+async function staffReceiptRecovery() {
+  const { runWithReceipt, staffRecovery } = require("../src/lib/admin/staff-recovery.ts");
+  const { requestId } = require("../src/lib/admin/client.ts");
+  const session = await signIn();
+  const owner = (await snapshot(session.id)).value.staffOwner;
+  const name = "admin-web:staff:" + owner + ":adminStaff";
+  const issueRequestId = requestId();
+  const args = { body:{issueRequestId,name:"테스트"} };
+  let writes = 0;
+  const issue = s => runWithReceipt(s.id,s.profile,"adminStaffIssue",args,async()=>{
+    writes++;
+    return {httpStatus:200,data:{accountId:requestId(),loginId:"fixture-staff",result:"ALREADY_ISSUED"}};
+  });
+  const before = Date.now();
+  await issue(session);
+  const raw = await control.get(name);
+  const deadline = await control.pexpiretime(name);
+  ensure(raw && !raw.includes(issueRequestId) && !raw.includes("fixture") && !raw.includes("테스트"), "sealed staff receipt");
+  ensure(deadline >= before + 86400000 && deadline <= Date.now() + 86400000, "absolute staff TTL");
+  await remove(session.id);
+  const next = await signIn();
+  const recovered = await staffRecovery(next.id,next.profile,{group:"adminStaff"});
+  ensure(recovered.pending.requestId === issueRequestId && !JSON.stringify(recovered).includes("테스트"), "resume staff receipt");
+  await expectError(issue(next),409,"ADMIN_STAFF_PENDING");
+  ensure(writes === 1 && await control.pexpiretime(name) === deadline, "duplicate blocked without extending deadline");
+  await staffRecovery(next.id,next.profile,{group:"adminStaff",confirm:issueRequestId});
+  await remove(next.id);
+  ensure(await control.dbsize() === 0, "staff receipt cleanup");
+  console.log("PASS sealed staff receipt, PXAT, re-login, blocked duplicate and acknowledgement");
+}
+
 async function run() {
   const ca = tls.getCACertificates ? tls.getCACertificates("default") : tls.rootCertificates;
   const roots = ca.map(pem => new X509Certificate(pem).subject.match(/CN=Amazon Root CA [1-4]$/)?.[0]).filter(Boolean);
@@ -323,6 +354,7 @@ async function run() {
   }
   console.log("PASS ACL DRYRUN denies SCAN KEYS MULTI SUBSCRIBE PUBLISH foreign GET");
   await silentConnection();
+  await staffReceiptRecovery();
   const a = await signIn(), b = await signIn();
   const raw = await control.get(key(a.id));
   ensure(raw && !raw.includes("fixture-") && !raw.includes(a.id) && !raw.includes("tenantId") &&

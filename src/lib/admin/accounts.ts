@@ -154,6 +154,18 @@ export type StaffAction = "Issue" | "Reissue" | "Replace" | "Stop" | "Resume" | 
 export type StaffGroup = "adminStaff" | "centralStaff" | "opsStaff" | "driver" | "master";
 export type Receipt = { command: string; args: Params };
 
+export type StaffPending = {
+  group: StaffGroup; action: "Issue" | "Reissue" | "Replace"; requestId: string; targetId?: string;
+};
+
+export function staffReceipt({ group, action, requestId, targetId }: StaffPending): Receipt {
+  const operation = action === "Issue" ? group === "driver" ? "ISSUE_DRIVER" : "ISSUE_ADMIN" : action.toUpperCase();
+  return {
+    command: (group === "driver" ? "adminStaff" : group === "master" ? "opsStaff" : group) + "Result",
+    args: { params: { requestId }, query: { action: operation, targetAccountId: targetId } },
+  };
+}
+
 // Issuance returns a credential once. Replayed changes and withheld passwords
 // can confirm the change without returning a password or an expiry.
 export function validCredentialResult(group: StaffGroup, action: StaffAction, data: unknown, requestedRole?: unknown) {
@@ -181,7 +193,7 @@ export function staffReceiptResult(status: number, data: unknown, targetId?: str
   throw new Error("처리 결과를 확인할 수 없습니다.");
 }
 
-export function staffRequest(group: StaffGroup, action: StaffAction, target: Staff | undefined,
+export function staffRequest(group: StaffGroup, action: StaffAction, target: Partial<Staff> | undefined,
   fields: Record<string, string>, requestId: string) {
   const driver = group === "driver";
   if ((action === "Issue" || action === "Replace" || action === "Edit") && !text(fields.name, 2, 30)) {
@@ -199,10 +211,6 @@ export function staffRequest(group: StaffGroup, action: StaffAction, target: Sta
   const command = group + (action === "Replace" ? "Reissue" : action);
   const body: Record<string, unknown> = {};
   let check: Receipt | undefined;
-  const receipt = (operation: string): Receipt => ({
-    command: (driver ? "adminStaff" : group === "master" ? "opsStaff" : group) + "Result",
-    args: { params: { requestId }, query: { action: operation, targetAccountId: id } },
-  });
   switch (action) {
     case "Issue":
       body.name = fields.name;
@@ -210,7 +218,7 @@ export function staffRequest(group: StaffGroup, action: StaffAction, target: Sta
       if (driver) body.phone = fields.phone;
       if (group !== "master") {
         body.issueRequestId = requestId;
-        check = receipt(driver ? "ISSUE_DRIVER" : "ISSUE_ADMIN");
+        check = staffReceipt({ group, action, requestId });
       }
       break;
     case "Replace":
@@ -219,7 +227,7 @@ export function staffRequest(group: StaffGroup, action: StaffAction, target: Sta
       body.reason = fields.reason;
       if (!driver && group !== "opsStaff") body.action = action.toUpperCase();
       if (action === "Replace") body.newName = fields.name;
-      check = receipt(action.toUpperCase());
+      check = staffReceipt({ group, action, requestId, targetId: id });
       break;
     case "Edit":
       if (fields.name !== target?.name) body.name = fields.name;

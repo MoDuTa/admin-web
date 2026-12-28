@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import { Redis, type RedisOptions } from "ioredis";
 import { recoverySeconds, type Profile } from "./access";
 import { ApiError, localMode } from "./gateway";
@@ -6,6 +6,8 @@ import { ApiError, localMode } from "./gateway";
 export type Session = {
   profile: Profile;
   tokens: { access: string; refresh: string; until: number };
+  // Derived only after Account authenticates the fixed staff login ID.
+  staffOwner?: string;
   rotatingUntil?: number;
   rotationOwner?: string;
   changingUntil?: number;
@@ -149,20 +151,54 @@ async function compareAndSet(id: string, expected: string, value: Session | null
   if (!valid(id)) return false;
   const name = key(id);
   const until = value ? deadline(value) : 0;
-  if (value && (!Number.isSafeInteger(until) || until <= Date.now())) return false;
+  return await storeEncrypted(name, expected, value, until) !== undefined;
+}
+
+async function storeEncrypted(name: string, expected: string, value: object | null, until: number) {
+  if (value && (!Number.isSafeInteger(until) || until <= Date.now())) return;
   try {
     const redis = await connection();
-    const raw = value ? seal(key(id), value) : "";
-    if (redis) return await redis.eval(compare, 1, name, expected, raw, until) === 1;
+    const raw = value ? seal(name, value) : "";
+    if (redis) return await redis.eval(compare, 1, name, expected, raw, until) === 1 ? raw : undefined;
     if (!expected) {
       for (const [name, entry] of local) if (entry.until <= Date.now()) local.delete(name);
     }
     const old = local.get(name);
-    if ((old?.raw ?? "") !== expected || (raw && old && old.until <= Date.now())) return false;
+    if ((old?.raw ?? "") !== expected || (raw && old && old.until <= Date.now())) return;
     if (raw) local.set(name, { raw, until });
     else local.delete(name);
-    return true;
+    return raw;
   } catch (e) { unavailable(e); }
+}
+
+// Recovery metadata has a separate key space, never a session or an authority.
+export function staffDigest(purpose: "owner" | "input", fields: unknown[]) {
+  return createHmac("sha256", encryptionKey()).update("admin-web/staff/" + purpose + "/")
+    .update(JSON.stringify(fields)).digest("hex");
+}
+
+export function staffSlot<T extends { until: number }>(owner: string, group: string) {
+  const name = "admin-web:staff:" + owner + ":" + group;
+  return {
+    async read() {
+      try {
+        const redis = await connection();
+        const raw = redis ? await redis.get(name) : local.get(name)?.raw;
+        if (!raw) return;
+        const value: T = open(name, raw);
+        if (value.until <= Date.now()) {
+          await storeEncrypted(name, raw, null, 0);
+          return;
+        }
+        return { raw, value };
+      } catch (error) { unavailable(error); }
+    },
+    async write(expected: string, value: T | null) {
+      const raw = await storeEncrypted(name, expected, value, value?.until ?? 0);
+      if (raw === undefined) throw new ApiError(409, "ADMIN_STAFF_PENDING");
+      return raw;
+    },
+  };
 }
 
 export async function replace(id: string, before: Snapshot | null, value: Session | null) {

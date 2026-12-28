@@ -257,6 +257,80 @@ async function checkTenants({browser,origin,errors,watchPage,heading,workspaceLo
     await click(localDialog,"닫기");
     await text(town.locator(".live tbody"),"취소");
 
+    // Lose the response before delivery, then after the real BFF accepts the same request.
+    await town.goto("/seoul/preparation");
+    await click(town,"사전 점검");
+    await text(town,"활성화 점검 · 통과");
+    const reason = "응답 미확인 복구";
+    await town.getByLabel("요청 사유").fill(reason);
+    const path = "**/internal/admin/run";
+    const attempts = [];
+    let details = 0;
+    const intercept = async route => {
+      const input = route.request().postDataJSON();
+      if (input.command === "ownTenant") details++;
+      if (input.command !== "ownActivationSubmit") return route.continue();
+      assert.equal(input.params.tenantId,"007");
+      assert.match(input.key,uuid);
+      assert.deepEqual(input.body,{reason});
+      attempts.push({key:input.key,details});
+      if (attempts.length === 1)
+        return route.fulfill({json:{httpStatus:201,data:{result:"SUBMITTED"}}});
+      if (attempts.length === 3) {
+        const result = await route.fetch();
+        assert.equal((await result.json()).httpStatus,201);
+      }
+      return route.fulfill({status:201,contentType:"application/json",body:"{"});
+    };
+    await town.route(path,intercept);
+    try {
+      await click(town,"요청 제출");
+      await button(town,"동일 요청 재시도").waitFor();
+      await click(town,"작업 이력");
+      await text(town,"확인용 공문");
+      await click(town,"기본 정보");
+      await button(town,"동일 요청 재시도").waitFor();
+      assert.ok(details>0);
+      await click(town,"새로고침");
+      await button(town,"동일 요청 재시도").waitFor();
+      await click(town,"활성화·재개 요청");
+      await text(town.locator(".live tbody"),"취소");
+      await click(town,"운영 준비 현황");
+      await button(town,"동일 요청 재시도").waitFor();
+      assert.equal(await town.getByLabel("요청 사유").inputValue(),reason);
+      assert.ok(await town.getByLabel("요청 사유").isDisabled());
+      assert.equal(attempts.length,1);
+      for (let n=2; n<=3; n++) {
+        const before = details;
+        const response = town.waitForResponse(r => r.url().endsWith("/internal/admin/run") &&
+          r.request().postDataJSON().command === "ownActivationSubmit");
+        await click(town,"동일 요청 재시도");
+        await response;
+        await town.getByText("서버 응답을 확인할 수 없습니다.",{exact:true}).waitFor();
+        assert.equal(attempts.length,n);
+        assert.equal(attempts[n-1].key,attempts[0].key);
+        assert.ok(attempts[n-1].details>before);
+      }
+      await click(town,"동일 요청 재시도");
+      await button(town,"대기 요청 상세").waitFor();
+      assert.equal(attempts.length,3);
+      assert.equal(requests.length,2);
+      assert.equal(await button(town,"동일 요청 재시도").count(),0);
+      assert.equal(await button(town,"요청 제출").count(),0);
+      await click(town,"대기 요청 상세");
+      await text(localDialog,reason);
+      await click(localDialog,"요청 취소");
+      await click(localDialog,"요청 취소 확인");
+      await text(localDialog,"요청 취소 처리가 완료되었습니다.");
+      await click(localDialog,"닫기");
+      await town.locator(".live tbody").getByText("취소",{exact:true}).nth(1).waitFor();
+      await click(town,"운영 준비 현황");
+      await click(town,"사전 점검");
+      await text(town,"활성화 점검 · 통과");
+      assert.equal(await town.getByLabel("요청 사유").inputValue(),"");
+      console.log("PASS tenant retry after history, refresh and malformed 201, saved body and key, pending blocks duplicate");
+    } finally { await town.unroute(path,intercept); }
+
     for (const action of ["반려","수락"]) {
       await submit(action+" 테스트");
       await page.goto("/national/tenants?view=activation");
@@ -285,7 +359,7 @@ async function checkTenants({browser,origin,errors,watchPage,heading,workspaceLo
       await click(dialog,"닫기");
       await text(board.locator("tbody"),action);
     }
-    assert.deepEqual(requests.map(r=>r.status),["ACCEPTED","REJECTED","CANCELLED"]);
+    assert.deepEqual(requests.map(r=>r.status),["ACCEPTED","REJECTED","CANCELLED","CANCELLED"]);
     assert.equal(towns[0].operationStatus,"ACTIVE");
     assert.equal(accepts,3);
     console.log("PASS tenant registration, edit, issuance, history, mobile readiness, cancel, reject, recheck, accept");

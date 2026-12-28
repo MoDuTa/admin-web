@@ -2,13 +2,13 @@
 
 import { Preparation, TenantList } from "./Tenants";
 import { tenantCommands } from "@/lib/admin/tenants";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { roles, type Profile } from "@/lib/admin/access";
-import { call, requestId } from "@/lib/admin/client";
+import { call, requestId, RequestError, submit } from "@/lib/admin/client";
 import { uuid7 } from "@/lib/admin/commands";
 import {
-  accountCommands, staffActions, staffReceiptResult, staffRequest, validCredentialResult, visibleStaff,
-  type Staff, type StaffAction, type StaffGroup,
+  accountCommands, staffActions, staffReceipt, staffReceiptResult, staffRequest, validCredentialResult, visibleStaff,
+  type Staff, type StaffAction, type StaffGroup, type StaffPending,
 } from "@/lib/admin/accounts";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
@@ -22,7 +22,7 @@ const groups = {
   "/national/accounts": "centralStaff", "/platform/accounts": "opsStaff",
   "/seoul/accounts": "adminStaff", "/seoul/drivers": "driver",
 } as const;
-type Edit = { group: StaffGroup; action: StaffAction; target?: Staff };
+type Edit = { group: StaffGroup; action: StaffAction; target?: Staff; recovery?: StaffPending };
 type Result = Issued & { result?: string; status?: string; accountId?: string; driverId?: string; isPasswordWithheld?: boolean };
 type Submission = ReturnType<typeof staffRequest>;
 type Selection = { id: string; tenantId: string | null };
@@ -30,7 +30,7 @@ type Selection = { id: string; tenantId: string | null };
 function StaffForm({ profile, edit, onClose, refresh }: {
   profile: Profile; edit: Edit; onClose: () => void; refresh: () => void;
 }) {
-  const { group, action, target } = edit;
+  const { group, action, target, recovery } = edit;
   const issue = action === "Issue";
   const replace = action === "Replace";
   const driver = group === "driver";
@@ -41,19 +41,26 @@ function StaffForm({ profile, edit, onClose, refresh }: {
   const [blocked, setBlocked] = useState(false);
   const [notice, setNotice] = useState("");
 
-  const targetId = target?.driverId ?? target?.accountId;
-  const receipt = submission?.check;
+  const targetId = target?.driverId ?? target?.accountId ?? recovery?.targetId;
+  const receipt = submission?.check ?? (recovery && staffReceipt(recovery));
+  const reenter = recovery && !submission && canResend;
+  const list = group === "master" ? "opsStaff" : group;
 
-  function complete(data: Result) {
+  async function complete(data: Result, confirm?: string) {
+    if (confirm) {
+      try {
+        await submit("staff-recovery", { context: profile.context, group: list, confirm });
+      } catch {
+        setNotice("처리 결과는 확인됐지만 기록 정리에 실패했습니다. 목록에서 다시 확인해 주세요.");
+      }
+    }
     setResult(data);
     setSubmission(undefined);
-    refresh();
   }
 
   async function save(request: Submission) {
     setNotice("");
     setCanResend(false);
-    setSubmission(undefined);
     const { command, args, check } = request;
     try {
       const { data, httpStatus } = await call<Result>(profile, command, args);
@@ -72,11 +79,19 @@ function StaffForm({ profile, edit, onClose, refresh }: {
       } else if (!validCredentialResult(group, action, data, args.body.roleCode)) {
         throw new Error("발급 결과를 확인할 수 없습니다.");
       }
-      complete(data);
+      await complete(data, check?.args.params?.requestId);
     } catch (e) {
-      if (uncertain(e)) {
+      if (e instanceof RequestError && e.code === "ADMIN_STAFF_INPUT") {
+        setCanResend(true);
+      } else if (e instanceof RequestError && e.code === "ADMIN_STAFF_PENDING") {
+        setBlocked(true);
+      } else if (uncertain(e)) {
+        setNotice("처리 결과를 확인하지 못했습니다. 새 요청을 보내기 전에 결과를 다시 확인해 주세요.");
         if (check) setSubmission(request);
         else setBlocked(true);
+      } else if (receipt) {
+        setSubmission(undefined);
+        setBlocked(true);
       }
       throw e;
     }
@@ -85,35 +100,39 @@ function StaffForm({ profile, edit, onClose, refresh }: {
   async function checkResult() {
     if (!receipt) return;
     setNotice("");
+    setCanResend(false);
     const { data, httpStatus } = await call(profile, receipt.command, receipt.args);
     const lookup = staffReceiptResult(httpStatus, data, targetId);
     if (lookup.result === "DONE") {
-      complete(lookup);
+      await complete(lookup, receipt.args.params?.requestId);
     } else if (lookup.result === "NOT_RECEIVED") {
-      setNotice("접수 내역이 없습니다. 처음 입력한 내용과 요청 번호로 다시 제출할 수 있습니다.");
+      setNotice(submission ? "접수 내역이 없습니다. 처음 입력한 내용과 요청 번호로 다시 제출할 수 있습니다." :
+        "접수 내역이 없습니다. 처음과 같은 내용을 입력해 주세요. 기존 요청 번호로만 제출됩니다.");
       setCanResend(true);
     } else setNotice("처리 중입니다. 잠시 후 다시 확인해 주세요.");
   }
 
   const title = (group === "master" ? "중앙 대표 " : "") + actions[action];
   return <Dialog title={title} pending={pending} onClose={() => {
-    if (receipt || blocked) refresh();
+    if (receipt || blocked || result) refresh();
     onClose();
   }}>
     {result ? <>
+      {notice && <p role="alert">{notice}</p>}
       <p role="status">{result.result === "ALREADY_ISSUED" ? "이미 발급된 계정입니다." : title + " 처리가 완료됐습니다."}</p>
       {result.isPasswordWithheld ? <p role="alert">임시 비밀번호를 제공할 수 없습니다. 최신 변경 내역을 확인한 뒤 필요한 경우에만 재발급해 주세요.</p> :
         (issue || replace || action === "Reissue") && result.loginId &&
           <Credential data={result.result === "ALREADY_ISSUED" ? { loginId: result.loginId } : result} />}
     </> : <>
       {target && <Facts items={{ "처리 대상": target.name, "로그인 ID": target.loginId }} />}
-      <form onSubmit={e => {
+      {(!receipt || submission || reenter) && <form onSubmit={e => {
         e.preventDefault();
-        if (blocked || receipt) return;
+        if (blocked || (receipt && !reenter)) return;
         const fields = values(e.currentTarget);
-        void run(() => save(staffRequest(group, action, target, fields, requestId())));
+        const original = target ?? (targetId ? driver ? { driverId: targetId } : { accountId: targetId } : undefined);
+        void run(() => save(staffRequest(group, action, original, fields, recovery?.requestId ?? requestId())));
       }}>
-        <fieldset disabled={pending || !!receipt || blocked} className="grid gap-4">
+        <fieldset disabled={pending || (!!receipt && !reenter) || blocked} className="grid gap-4">
           {issue && group === "centralStaff" && <label>발급 권한<select name="roleCode">
             <option value="CENTRAL_GENERAL">행안부 담당자</option><option value="BILLING_OPERATOR">청구 운영 담당자</option>
           </select></label>}
@@ -127,14 +146,15 @@ function StaffForm({ profile, edit, onClose, refresh }: {
           {action === "Stop" && <p>이 계정의 사용을 중지합니다. 처리 대상을 확인해 주세요.</p>}
           {action === "Resume" && <p>이 계정으로 다시 로그인할 수 있도록 사용을 재개합니다.</p>}
           {(replace || action === "Reissue") && <p className="muted">현재 로그인 세션을 종료합니다. 새 임시 비밀번호는 이 화면에서 한 번만 확인할 수 있습니다.</p>}
-          {(!receipt && !blocked) && <button className="primary" disabled={pending}>{pending ? "처리 중…" : title}</button>}
+          {(!receipt || reenter) && !blocked && <button className="primary" disabled={pending}>
+            {pending ? "처리 중…" : reenter ? "같은 요청으로 다시 제출" : title}</button>}
         </fieldset>
-      </form>
+      </form>}
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
-      {blocked && <p>응답을 확인하지 못했습니다. 창을 닫고 최신 계정 정보를 확인해 주세요.</p>}
-      {receipt && submission && <div className="toolbar"><span className="muted break-all">요청 번호 {receipt.args.params?.requestId}</span>
-        {canResend ? <button disabled={pending} onClick={() => run(() => save(submission))}>같은 요청으로 다시 제출</button>
+      {blocked && <p>창을 닫고 최신 계정 정보와 미확인 요청을 확인해 주세요.</p>}
+      {receipt && !blocked && <div className="toolbar"><span className="muted break-all">요청 번호 {receipt.args.params?.requestId}</span>
+        {canResend && submission ? <button disabled={pending} onClick={() => run(() => save(submission))}>같은 요청으로 다시 제출</button>
           : <button disabled={pending} onClick={() => run(checkResult)}>처리 결과 확인</button>}</div>}
     </>}
   </Dialog>;
@@ -159,8 +179,8 @@ function StopResult({ profile, driverId }: { profile: Profile; driverId: string 
     ...(data.loadCount != null && { "적재 대수": data.loadCount }) }} />;
 }
 
-function StaffDetail({ profile, group, id, tenantId, close, edit }: {
-  profile: Profile; group: StaffGroup; id: string; tenantId: string | null; close: () => void; edit: (edit: Edit) => void;
+function StaffDetail({ profile, group, id, tenantId, close, edit, locked }: {
+  profile: Profile; group: StaffGroup; locked: boolean; id: string; tenantId: string | null; close: () => void; edit: (edit: Edit) => void;
 }) {
   const driver = group === "driver";
   const { data, feedback, refresh } = useRead<Staff>(profile, group + "Detail", {
@@ -175,7 +195,7 @@ function StaffDetail({ profile, group, id, tenantId, close, edit }: {
   }
   const allowed = staffActions(profile, data);
   const button = (action: StaffAction) =>
-    <button onClick={() => edit({ group, target: data, action })}>{actions[action]}</button>;
+    <button disabled={locked && (action === "Reissue" || action === "Replace")} onClick={() => edit({ group, target: data, action })}>{actions[action]}</button>;
   return <Dialog title="계정 상세" onClose={close}>
     <Facts items={{ "이름": data.name, "로그인 ID": data.loginId, "권한": data.roleCode ? roles[data.roleCode] : "배송기사",
       "계정 상태": status[data.status], "발급 일시": date(data.issuedAt), "수정 일시": date(data.updatedAt),
@@ -208,16 +228,38 @@ function StaffList({ profile, group }: { profile: Profile; group: StaffGroup }) 
   }
   const driver = group === "driver";
   const canIssue = accountCommands[group + "Issue"].roles.includes(profile.roleCode);
+  const [history, setHistory] = useState<{ revision: number; pending?: StaffPending | null; error?: string }>();
+  useEffect(() => {
+    if (!canIssue || edit) return;
+    const controller = new AbortController();
+    submit<{ pending: StaffPending | null }>("staff-recovery", { group, context: profile.context }, controller.signal)
+      .then(({ pending }) => {
+        if (!controller.signal.aborted) setHistory({ revision, pending });
+      })
+      .catch(e => {
+        if (!controller.signal.aborted) setHistory({ revision, error: e.message });
+      });
+    return () => controller.abort();
+  }, [profile.context, group, canIssue, revision, edit]);
+  const prior = history?.revision === revision ? history : undefined;
+  const recovery = prior?.pending;
+  const locked = canIssue && recovery !== null;
   const heading = group === "opsStaff" ? "계정 운영 담당자" : driver ? "기사" : "담당자";
   return <section className="panel">
     <div className="toolbar"><h2 className="mr-auto">{heading} 목록</h2>
       {group === "opsStaff" && <>
-        <button onClick={() => setEdit({ group: "master", action: "Issue" })}>중앙 대표 계정 발급</button>
-        <button onClick={() => setEdit({ group: "master", action: "Reissue" })}>중앙 대표 비밀번호 재발급</button>
-        <button onClick={() => setEdit({ group: "master", action: "Replace" })}>중앙 대표 교체</button>
+        <button disabled={locked} onClick={() => setEdit({ group: "master", action: "Issue" })}>중앙 대표 계정 발급</button>
+        <button disabled={locked} onClick={() => setEdit({ group: "master", action: "Reissue" })}>중앙 대표 비밀번호 재발급</button>
+        <button disabled={locked} onClick={() => setEdit({ group: "master", action: "Replace" })}>중앙 대표 교체</button>
       </>}
-      {canIssue && <button className="primary" onClick={() => setEdit({ group, action: "Issue" })}>{heading} 계정 발급</button>}
+      {canIssue && <button className="primary" disabled={locked} onClick={() => setEdit({ group, action: "Issue" })}>{heading} 계정 발급</button>}
     </div>
+    {prior?.error && <div className="toolbar"><p role="alert">{prior.error}</p>
+      <button onClick={refresh}>요청 내역 다시 확인</button></div>}
+    {recovery && <div className="toolbar">
+      <p role="status">{recovery.group === "driver" ? "배송기사" : recovery.group === "master" ? "중앙 대표" : "관리자"} {actions[recovery.action]} 결과를 확인해 주세요.</p>
+      <button onClick={() => setEdit({ group: recovery.group, action: recovery.action, recovery })}>미확인 요청 확인</button>
+    </div>}
     <p className="muted">{driver ? "배송기사의 연락처와 계정 상태를 확인합니다." : "담당자 권한과 계정 상태를 확인합니다."}</p>
     {!canIssue && <p className="muted">지자체 대표 관리자 계정만 조회할 수 있습니다.</p>}
     <form onReset={() => search({})} onSubmit={e => {
@@ -240,7 +282,7 @@ function StaffList({ profile, group }: { profile: Profile; group: StaffGroup }) 
     </form>
     <StaffResults key={revision} {...{ profile, group, filters, pages, setPages, select }} />
     {edit ? <StaffForm profile={profile} edit={edit} onClose={() => setEdit(undefined)} refresh={refresh} /> :
-      selected && <StaffDetail profile={profile} group={group} {...selected} close={() => select(undefined)} edit={setEdit} />}
+      selected && <StaffDetail profile={profile} locked={locked} group={group} {...selected} close={() => select(undefined)} edit={setEdit} />}
   </section>;
 }
 
