@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { Redis, type RedisOptions } from "ioredis";
-import type { Profile } from "./access";
+import { recoverySeconds, type Profile } from "./access";
 import { ApiError, localMode } from "./gateway";
 
 export type Session = {
@@ -10,6 +10,9 @@ export type Session = {
   rotationOwner?: string;
   changingUntil?: number;
   logoutRequested?: boolean;
+  logoutUntil?: number;
+  // Logout-only. profile.expiresAt is shortened to the recovery deadline.
+  closing?: { owner: string; until: number; confirmed?: boolean };
   previousLogout?: { context: string; until: number };
   // Short-lived, encrypted pointer for ACC-12 only. It grants no access.
   logoutTarget?: { id: string; context: string };
@@ -136,12 +139,16 @@ else
 end
 return 1`;
 
+function deadline(value: Session) {
+  return Math.min(value.profile.expiresAt, value.rotatingUntil ?? Infinity, value.logoutUntil ?? Infinity);
+}
+
 // Every write uses the exact ciphertext previously read. Expiry removes the
 // only copy of the old credentials, so a late owner cannot restore them.
 async function compareAndSet(id: string, expected: string, value: Session | null) {
   if (!valid(id)) return false;
   const name = key(id);
-  const until = value ? Math.min(value.profile.expiresAt, value.rotatingUntil ?? Infinity) : 0;
+  const until = value ? deadline(value) : 0;
   if (value && (!Number.isSafeInteger(until) || until <= Date.now())) return false;
   try {
     const redis = await connection();
@@ -159,9 +166,45 @@ async function compareAndSet(id: string, expected: string, value: Session | null
 }
 
 export async function replace(id: string, before: Snapshot | null, value: Session | null) {
-  if (value && before && Math.min(before.value.profile.expiresAt, before.value.rotatingUntil ?? Infinity) <= Date.now())
+  if (value && before && deadline(before.value) <= Date.now())
     return false;
   return compareAndSet(id, before?.raw ?? "", value);
+}
+
+// Publish the new session and replace its predecessor with an encrypted
+// logout pointer in a single Redis operation. Check both keys before writing.
+const handoff = `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+if redis.call('GET', KEYS[2]) then return -1 end
+redis.call('SET', KEYS[1], ARGV[2], 'PXAT', ARGV[3])
+redis.call('SET', KEYS[2], ARGV[4], 'PXAT', ARGV[5])
+return 1`;
+
+export async function publishChange(id: string, before: Snapshot, receipt: Session, successor: string, next: Session) {
+  const until = receipt.profile.expiresAt;
+  const expires = next.profile.expiresAt;
+  if (!valid(id) || !valid(successor) || id === successor ||
+      !Number.isSafeInteger(until) || !Number.isSafeInteger(expires) ||
+      until > Math.min(deadline(before.value), expires) || until <= Date.now())
+    throw new ApiError(409, "ADMIN_BUSY");
+  const first = key(id), second = key(successor);
+  const pointer = seal(first, receipt), installed = seal(second, next);
+  try {
+    const redis = await connection();
+    if (until <= Date.now()) throw new ApiError(409, "ADMIN_BUSY");
+    if (redis) {
+      const result = await redis.eval(handoff, 2, first, second, before.raw, pointer, until, installed, expires);
+      if (result === 0) return false;
+      if (result !== 1) throw new ApiError(409, "ADMIN_BUSY");
+    } else {
+      // The local, single-process equivalent has no await between check and write.
+      if (local.get(first)?.raw !== before.raw) return false;
+      if (local.has(second)) throw new ApiError(409, "ADMIN_BUSY");
+      local.set(first, { raw: pointer, until });
+      local.set(second, { raw: installed, until: expires });
+    }
+    return true;
+  } catch (error) { unavailable(error); }
 }
 
 export async function remove(id: string) {
@@ -187,9 +230,9 @@ export async function snapshot(id: string, forLogout = false): Promise<Snapshot 
       await compareAndSet(id, raw, null);
       return;
     }
-    if (value.logoutTarget && !forLogout) return;
+    if (!forLogout && (value.logoutRequested || value.logoutTarget || value.closing)) return;
     const record = { value, raw };
-    if (Math.min(value.profile.expiresAt, value.rotatingUntil ?? Infinity) <= Date.now()) {
+    if (deadline(value) <= Date.now()) {
       await replace(id, record, null);
       return;
     }
@@ -200,17 +243,19 @@ export async function snapshot(id: string, forLogout = false): Promise<Snapshot 
 // Recovery cookies contain only a sealed reference, never Account credentials.
 // Distinct AAD prevents a session ciphertext being used as a logout request.
 type TicketPurpose = "recovery" | "successor";
-export const recoverySeconds = 300;
 
 export function logoutTicket(purpose: TicketPurpose, id: string, context: string, expires: number) {
-  return seal("admin-web/logout/" + purpose, { id, context, expires });
+  const issued = Date.now();
+  return seal("admin-web/logout/" + purpose, { id, context, issued, expires: Math.min(expires, issued + recoverySeconds * 1000) });
 }
 
 export function readLogoutTicket(purpose: TicketPurpose, ticket: string): { id: string; context: string; expires: number } {
   try {
     if (ticket.length <= 512 && Buffer.from(ticket, "base64").toString("base64") === ticket) {
       const target = open("admin-web/logout/" + purpose, ticket);
-      if (valid(target.id) && typeof target.context === "string" && target.expires > Date.now())
+      if (valid(target.id) && typeof target.context === "string" && /^[a-f0-9]{32}$/.test(target.context) &&
+          Number.isSafeInteger(target.issued) && Number.isSafeInteger(target.expires) &&
+          target.expires <= target.issued + recoverySeconds * 1000 && target.expires > Date.now())
         return { id: target.id, context: target.context, expires: target.expires };
     }
   } catch (error) {

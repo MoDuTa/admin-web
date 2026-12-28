@@ -106,7 +106,7 @@ function loginAddress(viewer?: string) {
   throw new ApiError(503, "ADMIN_VIEWER_ADDRESS");
 }
 
-export async function gateway(spec: RequestSpec, token?: string): Promise<Payload> {
+export async function gateway(spec: RequestSpec, token?: string, timeoutMs = GATEWAY_TIMEOUT_MS): Promise<Payload> {
   const origin = gatewayOrigin();
   const { path, body, method, tenantId, key, viewer } = spec;
   if (!/^\/[a-z0-9_/-]+(?:\?.*)?$/i.test(path) || path.includes("//") || /^\/api(?:[/?]|$)/i.test(path)) invalid();
@@ -121,7 +121,7 @@ export async function gateway(spec: RequestSpec, token?: string): Promise<Payloa
   if (path === "/account/logins/admin") {
     headers.set("CloudFront-Viewer-Address", loginAddress(viewer));
   }
-  const signal = AbortSignal.timeout(GATEWAY_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(Math.min(GATEWAY_TIMEOUT_MS, timeoutMs));
   try {
     const response = await fetch(origin + "/api" + path, {
       method, headers, body: JSON.stringify(body), signal, cache: "no-store", redirect: "error",

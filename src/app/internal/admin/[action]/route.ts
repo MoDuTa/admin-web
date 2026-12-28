@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { object } from "@/lib/admin/access";
+import { logoutUnconfirmed, object, recoverySeconds } from "@/lib/admin/access";
 import { ApiError, forbidden, invalid, localMode } from "@/lib/admin/gateway";
 import { requestFor } from "@/lib/admin/commands";
 import { registry } from "@/lib/admin/registry";
 import { authorized, change, checkReady, localProfile, login, logout, sessionProfile } from "@/lib/admin/session";
 import { cookieName, sessionContext, sessionId } from "@/lib/admin/session-cookie";
-import { logoutTicket, readLogoutTicket, recoverySeconds } from "@/lib/admin/session-store";
+import { logoutTicket, readLogoutTicket, snapshot } from "@/lib/admin/session-store";
 
 export const runtime = "nodejs";
 
@@ -52,6 +52,14 @@ function expire(response: NextResponse, id: string) {
   response.cookies.set(successorCookie(id), "", { ...cookieOptions(), path: logoutPath, maxAge: 0 });
 }
 
+// A different tab may observe 401 while a logout is still recoverable.
+// Keep the opaque handle until its logout-only record is gone.
+async function expireIfGone(response: NextResponse, id: string) {
+  try {
+    if (id && !await snapshot(id, true)) expire(response, id);
+  } catch { /* The store could not confirm absence. */ }
+}
+
 type Params = { params: Promise<{ action: string }> };
 
 // Server Components cannot expire cookies. Check again after the redirect:
@@ -62,9 +70,7 @@ export async function GET(req: NextRequest, { params }: Params) {
   const response = new NextResponse(null, { status: 303,
     headers: { Location: "/login?notice=" + reason, "Cache-Control": "private, no-store" } });
   const id = sessionId(req.cookies);
-  try {
-    if (id && !await localProfile(id)) expire(response, id);
-  } catch { /* Never delete a cookie if the store cannot be checked. */ }
+  await expireIfGone(response, id);
   return response;
 }
 
@@ -101,31 +107,44 @@ export async function POST(req: NextRequest, { params }: Params) {
       return response;
     }
     if (action === "logout") {
-      const retry = input.retry === true;
       const options = { ...cookieOptions(), path: logoutPath };
       // A tab selects its own sealed recovery ticket. The selector itself has
       // no authority, and the authenticated context must match it exactly.
-      const context = retry ? input.retryContext : input.context;
+      const context = input.retry === true ? input.retryContext : input.context;
       if (typeof context !== "string" || !/^[a-f0-9]{32}$/.test(context)) throw new ApiError(409, "ADMIN_CONTEXT");
       const pendingCookie = "moduta-admin-logout-" + context;
-      const target = retry ? readLogoutTicket("recovery", req.cookies.get(pendingCookie)?.value ?? "")
-        : { id, context };
+      // A browser can apply Set-Cookie even if the 503 response body is lost.
+      // Recover only the sealed ticket for this context, never a later login.
+      const ticketCookie = req.cookies.get(pendingCookie);
+      const retry = input.retry === true || ticketCookie !== undefined;
+      const now = Date.now();
+      const maxDeadline = now + recoverySeconds * 1000;
+      const requested = input.logoutUntil ?? maxDeadline;
+      if (typeof requested !== "number" || !Number.isSafeInteger(requested)) invalid();
+      const remaining = req.headers.get("x-admin-logout-remaining-ms");
+      if (remaining !== null && !/^\d{1,9}$/.test(remaining)) invalid();
+      // Older clients send only an absolute deadline. The browser can shorten
+      // the server limit, never extend a signed ticket or the Redis deadline.
+      const expires = Math.min(maxDeadline, remaining === null ? requested : now + Number(remaining));
+      const target = retry ? readLogoutTicket("recovery", ticketCookie?.value ?? "") : { id, context, expires };
+      target.expires = Math.min(target.expires, expires);
+      if (target.expires <= Date.now()) throw new ApiError(409, "ADMIN_LOGOUT_INVALID", "로그아웃 재시도 시간이 지났습니다.");
       if (target.context !== context) throw new ApiError(409, "ADMIN_CONTEXT");
 
       const finish = (body: object, status: number) => {
         const response = reply(body, status);
         if (retry) response.cookies.set(pendingCookie, "", { ...options, maxAge: 0 });
-        else expire(response, target.id);
+        else if (status === 200 || sessionContext(target.id) === target.context) expire(response, target.id);
         return response;
       };
       try {
-        await logout(target.id, target.context);
+        await logout(target.id, target.context, target.expires);
       } catch (e) {
         if (e instanceof ApiError && e.code === "ADMIN_CONTEXT") throw e;
         if (target.id && e instanceof ApiError && ["ADMIN_SESSION_STORE", "ADMIN_SESSION_CONFIG"].includes(e.code)) {
           // No Redis comparison was possible. Never adopt the identity of
           // the new cookie when an older tab initiated this request.
-          let expires = Date.now() + recoverySeconds * 1000;
+          let expires = target.expires;
           if (!retry && sessionContext(target.id) !== context) {
             // Only ACC-20 may bind the previous tab to a successor cookie.
             // A fresh independent login never receives this proof.
@@ -135,6 +154,7 @@ export async function POST(req: NextRequest, { params }: Params) {
             if (link.id !== target.id || link.context !== context) throw new ApiError(409, "ADMIN_CONTEXT");
             expires = Math.min(expires, link.expires);
           }
+          if (expires <= Date.now()) return finish({ code: "ADMIN_LOGOUT_UNCONFIRMED", message: logoutUnconfirmed }, 502);
           const response = reply({ code: "ADMIN_LOGOUT_PENDING", message: "저장소 연결 후 로그아웃을 다시 시도해 주세요." }, 503);
           if (!retry) {
             const ticket = logoutTicket("recovery", target.id, context, expires);
@@ -145,7 +165,7 @@ export async function POST(req: NextRequest, { params }: Params) {
           }
           return response;
         }
-        return finish({ code: "ADMIN_LOGOUT_UNCONFIRMED", message: "기기 로그아웃 완료, 서버 종료 미확인" }, 502);
+        return finish({ code: "ADMIN_LOGOUT_UNCONFIRMED", message: logoutUnconfirmed }, 502);
       }
       return finish({ signedOut: true }, 200);
     }
@@ -174,7 +194,8 @@ export async function POST(req: NextRequest, { params }: Params) {
   } catch (error) {
     const e = error instanceof ApiError ? error : new ApiError(500, "ADMIN_ERROR");
     const result = reply({ code: e.code, message: e.message, requestId: e.requestId, retryAfter: e.retryAfter }, e.status);
-    if (e.status === 401 && ["ADMIN_EXPIRED", "GWY_SESSION_ENDED", "GWY_AUTH_REQUIRED"].includes(e.code) && action !== "login") expire(result, id);
+    if (e.status === 401 && ["ADMIN_EXPIRED", "GWY_SESSION_ENDED", "GWY_AUTH_REQUIRED"].includes(e.code) && action !== "login")
+      await expireIfGone(result, id);
     if (e.retryAfter) result.headers.set("Retry-After", String(e.retryAfter));
     return result;
   }

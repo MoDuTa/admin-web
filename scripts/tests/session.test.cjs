@@ -123,7 +123,7 @@ test("인증 요청이 네트워크 오류로 실패하면 성공 처리하지 �
 });
 
 test("시계상 Access 만료와 세션 확인만으로 ACC-11을 호출하지 않음",async t=>{
-  const calls=mock(t,normal,{valid:true},[]);
+  const calls=mock(t,normal,{isValid:true},[]);
   const {id,profile}=await login("",input);
   t.mock.method(Date,"now",()=>Date.parse(normal.accessExpiresAt)+1);
   assert.deepEqual(await sessionProfile(id,profile.context),profile);

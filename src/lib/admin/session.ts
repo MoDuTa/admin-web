@@ -1,10 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { object, roles, validPassword, validTenant, type Role } from "./access";
+import { object, recoverySeconds, roles, validPassword, validTenant, type Role } from "./access";
 import { tenantSafe } from "./commands";
-import { ApiError, forbidden, gateway, invalid, malformed, type RequestSpec } from "./gateway";
+import { ApiError, forbidden, gateway, GATEWAY_TIMEOUT_MS, invalid, malformed, type RequestSpec } from "./gateway";
 import { sessionContext } from "./session-cookie";
-import { checkSessionConfig, snapshot, remove, replace, type Session, type Snapshot } from "./session-store";
+import { checkSessionConfig, publishChange, snapshot, replace, type Session, type Snapshot } from "./session-store";
 
 // One 15s Gateway request plus Redis claim/read/finalize and scheduling margin.
 // The lock is embedded in the session and can never outlive its absolute expiry.
@@ -44,7 +44,10 @@ function create(value: unknown, id: string): Session {
 }
 
 async function install(previous: string, session: Session, id: string) {
-  await remove(previous);
+  // A new login must not delete another request's handoff or ACC-12 claim.
+  const old = await snapshot(previous, true);
+  if (old && !old.value.closing && !old.value.logoutTarget && !old.value.logoutRequested &&
+      !old.value.changingUntil && !old.value.rotatingUntil) await replace(previous, old, null);
   if (!await replace(id, null, session)) expired();
   return { id, profile: session.profile };
 }
@@ -61,9 +64,10 @@ export async function login(previous: string, input: Record<string, unknown>, vi
   return install(previous, create(result.data, id), id);
 }
 
-async function requireSession(id: string, context: unknown) {
-  const record = await snapshot(id);
-  if (!record) expired();
+async function requireSession(id: string, context: unknown, completingChange = false) {
+  // Only an already running ACC-20 may finish after a logout was requested.
+  const record = await snapshot(id, completingChange);
+  if (!record || record.value.closing || record.value.logoutTarget) expired();
   if (record.value.profile.context !== context) throw new ApiError(409, "ADMIN_CONTEXT");
   return record;
 }
@@ -108,10 +112,14 @@ async function rotate(id: string, context: unknown, old: Session["tokens"]) {
   }
 }
 
-// Proposed Gateway #271 contract. A successful check never promotes a restricted
+// Gateway #271 (API-GWY-01). A successful check never promotes a restricted
 // session, modifies tokens or extends the absolute deadline.
 const validation = { path: "/me/gateway/sessions/current", method: "GET" } as const;
 const inFlight = new Map<string, Promise<Session["profile"]>>();
+
+function isValidSession(data: unknown): data is { isValid: true } {
+  return object(data) && Object.hasOwn(data, "isValid") && data.isValid === true;
+}
 
 export async function sessionProfile(id: string, context: unknown) {
   const { value } = await requireSession(id, context);
@@ -168,7 +176,7 @@ async function validate(id: string, context: string) {
       await handleUnauthorized(error, attempt, id, before);
       continue;
     }
-    if (result.httpStatus !== 200 || !object(result.data) || result.data.valid !== true) malformed();
+    if (result.httpStatus !== 200 || !isValidSession(result.data)) malformed();
     if ((await requireSession(id, context)).raw !== before.raw) throw new ApiError(409, "ADMIN_BUSY");
     return profile;
   }
@@ -187,7 +195,7 @@ async function request(id: string, context: unknown, spec: RequestSpec, mode: "w
     if (profile.tenantId && spec.tenantId && profile.tenantId !== spec.tenantId) forbidden();
     try {
       const result = await gateway(spec, tokens.access);
-      await requireSession(id, context);
+      await requireSession(id, context, spec.path === "/me/account/password");
       const tenant = profile.tenantId ?? spec.tenantId ?? spec.filterTenant;
       if (tenant && !tenantSafe(result.data, tenant)) throw new ApiError(403, "GWY_TENANT_MISMATCH");
       return result;
@@ -240,15 +248,16 @@ export async function change(id: string, input: Record<string, unknown>) {
   if (session.profile.sessionType !== "FIRST_CHANGE_RESTRICTED") forbidden();
   if (typeof currentPassword !== "string" || !currentPassword.trim() || currentPassword.length > 64 ||
       typeof newPassword !== "string" || !validPassword(newPassword) || currentPassword === newPassword) invalid();
-  const changingUntil = Date.now() + 60000;
+  const changingUntil = Math.min(session.profile.expiresAt, Date.now() + 60_000);
   if ((session.changingUntil ?? 0) > Date.now() ||
       !await replace(id, before, { ...session, changingUntil })) throw new ApiError(409, "ADMIN_BUSY");
   let changed = false;
+  let issued: Session | undefined;
   try {
     const { data } = await authorized(id, context, { path: "/me/account/password", method: "PUT",
       body: { currentPassword, newPassword } });
     if (!object(data) || data.result !== "CHANGED") {
-      const latest = await requireSession(id, context);
+      const latest = await requireSession(id, context, true);
       if (!await replace(id, latest, null)) expired();
       if (object(data) && data.result === "CHANGED_LOGIN_REQUIRED") return null;
       malformed();
@@ -259,82 +268,172 @@ export async function change(id: string, input: Record<string, unknown>) {
     if (next.profile.roleCode !== session.profile.roleCode || next.profile.tenantId !== session.profile.tenantId ||
         next.profile.sessionType === "FIRST_CHANGE_RESTRICTED") malformed();
 
-    // Keep the old record reserved until the replacement has been published.
-    // A concurrent logout can then follow it, even from another Pod.
-    // Web Locks may queue a logout from the previous tab until the new
-    // cookie is installed. Accept that context only for this direct successor.
-    const until = Math.min(session.profile.expiresAt, Date.now() + 60_000);
-    next.previousLogout = { context: session.profile.context, until };
-    const installed = await install("", next, successor);
-    let published = false;
-    try {
-      for (;;) {
-        const latest = await requireSession(id, context);
-        if (latest.value.changingUntil !== changingUntil || changingUntil <= Date.now()) expired();
-        const receipt: Session = {
-          profile: { ...session.profile, expiresAt: until },
-          tokens: { access: "", refresh: "", until: 0 },
-          logoutTarget: { id: installed.id, context: installed.profile.context },
-        };
-        if (!await replace(id, latest, receipt)) continue;
-        published = true;
-        if (latest.value.logoutRequested) throw new ApiError(401, "ADMIN_SIGNED_OUT");
-        return { ...installed, previousUntil: until };
+    issued = next;
+    const linkUntil = Math.min(session.profile.expiresAt, next.profile.expiresAt, Date.now() + recoverySeconds * 1000);
+    for (;;) {
+      const latest = await requireSession(id, context, true);
+      if (latest.value.changingUntil !== changingUntil || changingUntil <= Date.now()) expired();
+      const requested = latest.value.logoutRequested;
+      const until = Math.min(linkUntil, latest.value.logoutUntil ?? Infinity);
+      const receipt: Session = {
+        profile: { ...session.profile, expiresAt: until },
+        tokens: { access: "", refresh: "", until: 0 },
+        logoutTarget: { id: successor, context: next.profile.context },
+      };
+      const replacement: Session = { ...next, previousLogout: { context: session.profile.context, until } };
+      // Never publish a usable successor when the other Pod requested logout.
+      if (requested) {
+        replacement.profile = { ...next.profile, expiresAt: until };
+        replacement.closing = { owner: "", until: 0 };
+        replacement.logoutRequested = true;
       }
-    } finally {
-      if (!published) await logout(installed.id, installed.profile.context);
+      try {
+        if (!await publishChange(id, latest, receipt, successor, replacement)) continue;
+      } catch (error) {
+        // A lost EVAL reply is ambiguous. Recover only our exact link and
+        // successor. Never repeat ACC-20 or delete an unrelated new login.
+        if (!(error instanceof ApiError) || error.code !== "ADMIN_SESSION_STORE") throw error;
+        const pointer = (await snapshot(id, true))?.value.logoutTarget;
+        if (pointer?.id !== successor || pointer.context !== next.profile.context) throw error;
+        const saved = (await snapshot(successor, true))?.value;
+        if (!saved || saved.profile.context !== next.profile.context ||
+            saved.previousLogout?.context !== context || (!requested && saved.closing)) throw error;
+      }
+      if (requested) {
+        // The Pod that registered the intent may already have stopped.
+        await finishLogout(successor, next.profile.context, until, true);
+        throw new ApiError(401, "ADMIN_SIGNED_OUT");
+      }
+      return { id: successor, profile: next.profile, previousUntil: until };
     }
   } catch (error) {
-    const latest = await snapshot(id);
-    if (latest?.value.changingUntil === changingUntil && !latest.value.rotatingUntil)
-      await replace(id, latest, changed ? null : { ...latest.value, changingUntil: undefined });
+    // A failed password change must not reopen a session after logout.
+    // Only the still-reserved predecessor can be used for cleanup. A
+    // published pointer, a replaced login or a rotation belongs to its owner.
+    for (;;) {
+      const latest = await snapshot(id, true);
+      if (latest?.value.changingUntil !== changingUntil || latest.value.rotatingUntil) break;
+      const pending = latest.value;
+      if (!pending.logoutRequested && !issued) {
+        if (await replace(id, latest, changed ? null : { ...pending, changingUntil: undefined })) break;
+        continue;
+      }
+      const until = Math.min(pending.profile.expiresAt, pending.logoutUntil ?? Infinity,
+        issued?.profile.expiresAt ?? Infinity, Date.now() + recoverySeconds * 1000);
+      if (until <= Date.now()) break;
+      const reserved: Session = {
+        profile: { ...pending.profile, expiresAt: until },
+        tokens: issued?.tokens ?? pending.tokens,
+        logoutRequested: pending.logoutRequested,
+        closing: { owner: "", until: 0 },
+      };
+      if (!await replace(id, latest, reserved)) continue;
+      await finishLogout(id, pending.profile.context, until, true);
+      if (pending.logoutRequested) throw new ApiError(401, "ADMIN_SIGNED_OUT");
+      break;
+    }
     throw error;
   }
 }
 
-export async function logout(id: string, context: unknown) {
-  let record;
-  for (let wait = 30; ; wait = Math.min(wait * 2, 250)) {
-    record = await snapshot(id, true);
-    // A missing web record is not proof of a successful Account logout.
-    if (!record) throw new ApiError(502, "ADMIN_LOGOUT_UNCONFIRMED");
-    const session = record.value;
-    if (session.profile.context !== context &&
-        !(session.previousLogout && session.previousLogout.context === context && session.previousLogout.until > Date.now()))
-      throw new ApiError(409, "ADMIN_CONTEXT");
-    if (session.logoutTarget) {
-      id = session.logoutTarget.id;
-      context = session.logoutTarget.context;
-      continue;
-    }
-    if (session.rotatingUntil) {
-      await delay(wait);
-      continue;
-    }
-    if ((session.changingUntil ?? 0) > Date.now()) {
-      if (!session.logoutRequested && !await replace(id, record, { ...session, logoutRequested: true })) continue;
-      await delay(wait);
-      continue;
-    }
-    if (await replace(id, record, null)) break;
-  }
-  // CAS above consumed this exact credential generation. No other Pod can
-  // refresh it or reuse a recovery ticket to submit a second logout.
-  const { access, refresh, until } = record.value.tokens;
+// Two bounded Gateway attempts plus a 5s margin, at most 35s in total.
+// A takeover inherits the original deadline, never another 60s.
+const logoutLeaseMs = Math.min(35_000, GATEWAY_TIMEOUT_MS * 2 + 5_000);
+
+function unconfirmed(): never {
+  throw new ApiError(502, "ADMIN_LOGOUT_UNCONFIRMED");
+}
+
+async function endAccount(session: Session, until: number) {
+  const { access, refresh, until: accessUntil } = session.tokens;
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (Date.now() >= record.value.profile.expiresAt) break;
-    const useAccess = until > Date.now();
+    const now = Date.now();
+    if (now >= until) break;
+    const useAccess = accessUntil > now;
     const body = useAccess ? { accessToken: access } : { refreshToken: refresh };
     try {
-      const { data, httpStatus } = await gateway({ path: "/account/logouts", method: "POST", body });
+      const { data, httpStatus } = await gateway({ path: "/account/logouts", method: "POST", body },
+        undefined, Math.min(GATEWAY_TIMEOUT_MS, until - now));
       if (httpStatus !== 200 || !object(data)) malformed();
       if (data.result === "ENDED") return;
-      // F-ACC-05 A1: Account may have checked expiry after we sent Access.
-      if (data.result === "NOT_CURRENT" && useAccess && Date.now() >= until) continue;
+      if (data.result === "NOT_CURRENT" && useAccess && Date.now() >= accessUntil) continue;
       break;
     } catch (error) {
       if (attempt || !(error instanceof ApiError) || error.status < 500 || error.code === "ADMIN_RESPONSE") throw error;
     }
   }
-  throw new ApiError(502, "ADMIN_LOGOUT_UNCONFIRMED");
+  unconfirmed();
+}
+
+async function closeClaim(id: string, record: Snapshot, deadline: number) {
+  const owner = randomUUID();
+  const until = Math.min(deadline, Date.now() + logoutLeaseMs);
+  const claim: Session = {
+    profile: { ...record.value.profile, expiresAt: deadline },
+    tokens: record.value.tokens,
+    previousLogout: record.value.previousLogout,
+    logoutRequested: record.value.logoutRequested,
+    closing: { owner, until },
+  };
+  try {
+    if (!await replace(id, record, claim)) return false;
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.code !== "ADMIN_SESSION_STORE") throw error;
+    // A timeout can occur after the claim was written. Read it back below.
+    if ((await snapshot(id, true))?.value.closing?.owner !== owner) throw error;
+  }
+  const saved = await snapshot(id, true);
+  if (saved?.value.closing?.owner !== owner || Date.now() >= until) unconfirmed();
+  let ended = false;
+  try {
+    await endAccount(saved.value, until);
+    ended = true;
+  } finally {
+    // Only an overlapping ACC-20 waiter needs evidence that another Pod
+    // finished. Leave no credentials in this short-lived receipt.
+    const confirmation = ended && claim.logoutRequested ? {
+      ...claim, tokens: { access: "", refresh: "", until: 0 },
+      closing: { owner, until, confirmed: true },
+    } : null;
+    if (Date.now() >= until || !await replace(id, saved, confirmation)) unconfirmed();
+  }
+  return true;
+}
+
+export function logout(id: string, context: unknown, logoutUntil = Infinity) {
+  return finishLogout(id, context, Math.min(logoutUntil, Date.now() + recoverySeconds * 1000), false);
+}
+
+async function finishLogout(id: string, context: unknown, deadline: number, waitingForChange: boolean) {
+  for (let wait = 30; ; wait = Math.min(wait * 2, 250)) {
+    const record = await snapshot(id, true);
+    if (!record) unconfirmed();
+    const session = record.value;
+    if (session.profile.context !== context) {
+      const link = session.previousLogout;
+      if (!link || link.context !== context || link.until <= Date.now()) throw new ApiError(409, "ADMIN_CONTEXT");
+      deadline = Math.min(deadline, link.until);
+    }
+    deadline = Math.min(deadline, session.profile.expiresAt, session.logoutUntil ?? Infinity);
+    if (deadline <= Date.now()) unconfirmed();
+    if (session.logoutTarget) {
+      id = session.logoutTarget.id;
+      context = session.logoutTarget.context;
+      continue;
+    }
+    if (session.closing?.confirmed) {
+      if (waitingForChange) return;
+      unconfirmed();
+    }
+    if ((session.changingUntil ?? 0) > Date.now() && !session.rotatingUntil) {
+      waitingForChange = true;
+      if (!session.logoutRequested && !await replace(id, record, {
+        ...session, logoutRequested: true, logoutUntil: deadline,
+      })) continue;
+    } else if (!session.rotatingUntil && (!session.closing || session.closing.until <= Date.now())) {
+      if (await closeClaim(id, record, deadline)) return;
+      continue;
+    }
+    await delay(wait);
+  }
 }

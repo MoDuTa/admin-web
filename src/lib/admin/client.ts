@@ -1,4 +1,4 @@
-import { home, type Profile } from "./access";
+import { home, recoverySeconds, type Profile } from "./access";
 import type { Params } from "./commands";
 import type { Payload } from "./gateway";
 
@@ -31,12 +31,23 @@ export async function submit<T>(action: string, input: object, signal?: AbortSig
 }
 
 async function post<T>(action: string, input: object, signal?: AbortSignal): Promise<T> {
+  const headers: Record<string, string> = { "Content-Type": "application/json", "X-Admin-Web": "1" };
+  // Calculate the remaining window after acquiring the Web Lock. Browser and
+  // server clocks may differ, so the server bounds this duration independently.
+  if (action === "logout" && "logoutUntil" in input && typeof input.logoutUntil === "number") {
+    const remaining = input.logoutUntil - Date.now();
+    if (remaining <= 0) throw new RequestError("로그아웃 재시도 기한이 지났습니다.", "ADMIN_LOGOUT_INVALID", 409);
+    headers["X-Admin-Logout-Remaining-Ms"] = String(remaining);
+  }
   const response = await fetch("/internal/admin/" + action, {
-    method: "POST", headers: { "Content-Type": "application/json", "X-Admin-Web": "1" },
+    method: "POST", headers,
     body: JSON.stringify(input), signal, cache: "no-store", redirect: "error",
   }).catch(() => { throw new RequestError("연결이 끊겼습니다. 다시 제출하기 전에 처리 결과를 확인해 주세요.", "NETWORK", 0); });
   const result = await response.json().catch(() => null);
   if (signal?.aborted) throw new RequestError("요청이 취소됐습니다.", "ABORTED", 0);
+  if (action === "logout" && result === null) {
+    throw new RequestError("로그아웃 응답을 받지 못했습니다.", "NETWORK", 0);
+  }
   if (!result || !response.ok) {
     const message = result?.message ?? "서버 응답을 확인할 수 없습니다.";
     const retry = result?.retryAfter ? " " + result.retryAfter + "초 뒤에 다시 시도해 주세요." : "";
@@ -87,16 +98,43 @@ function notifyTabs(type: "login" | "logout", context?: string) {
   finally { channel?.close(); }
 }
 
-export async function signOut(profile: Profile) {
-  window.dispatchEvent(new Event("moduta-leaving"));
-  let destination = "/login";
-  try {
-    await submit("logout", { context: profile.context });
-  } catch (error) {
-    destination = error instanceof RequestError && error.code === "ADMIN_LOGOUT_PENDING"
-      ? "/login?notice=retry-logout#" + profile.context : error instanceof RequestError && error.code === "ADMIN_LOGOUT_UNCONFIRMED"
-        ? "/login?notice=local-only" : "/login?notice=unconfirmed";
+const recoveryWindow = recoverySeconds * 1000;
+type LogoutTarget = { context: string; logoutUntil: number } | { retry: true; retryContext: string };
+export type LogoutRecovery = "network" | "ticket";
+
+// Fragments contain only a public tab context and, for an interrupted request,
+// its original deadline. The server must authenticate the matching cookie.
+export function logoutTarget(mode: LogoutRecovery, fragment: string): LogoutTarget | undefined {
+  if (mode === "ticket") {
+    if (/^#[a-f0-9]{32}$/.test(fragment)) return { retry: true, retryContext: fragment.slice(1) };
+    return;
   }
+  const match = /^#([a-f0-9]{32})\.(\d{1,13})$/.exec(fragment);
+  if (!match) return;
+  const logoutUntil = Number(match[2]);
+  const now = Date.now();
+  if (logoutUntil > now && logoutUntil <= now + recoveryWindow) return { context: match[1], logoutUntil };
+}
+
+export async function logoutDestination(target: LogoutTarget) {
+  const context = "retry" in target ? target.retryContext : target.context;
+  const ticket = "/login?notice=retry-logout#" + context;
+  try {
+    const response = await submit<{ signedOut: boolean }>("logout", target);
+    if (response.signedOut === true) return "/login";
+  } catch (error) {
+    if (error instanceof RequestError && error.code === "ADMIN_LOGOUT_PENDING") return ticket;
+    if (!(error instanceof RequestError) || error.status !== 0) return "/login?notice=unconfirmed";
+  }
+  // A missing response cannot establish that a recovery cookie was issued.
+  if ("retry" in target) return ticket;
+  return "/login?notice=logout-network#" + context + "." + target.logoutUntil;
+}
+
+export async function signOut(profile: Profile) {
+  const logoutUntil = Math.min(profile.expiresAt, Date.now() + recoveryWindow);
+  window.dispatchEvent(new Event("moduta-leaving"));
+  const destination = await logoutDestination({ context: profile.context, logoutUntil });
   notifyTabs("logout", profile.context);
   window.location.replace(destination);
 }

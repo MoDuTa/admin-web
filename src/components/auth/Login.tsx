@@ -1,33 +1,46 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
-import { submit, enter, RequestError } from "@/lib/admin/client";
-import type { Profile } from "@/lib/admin/access";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { submit, enter, logoutDestination, logoutTarget, type LogoutRecovery } from "@/lib/admin/client";
+import { recoverySeconds, type Profile } from "@/lib/admin/access";
 import { AuthLayout, Wordmark } from "./Brand";
 import { AuthField, Submit } from "./Controls";
 
-export function Login({ initialId = "", notice, retryLogout }: { initialId?: string; notice?: string; retryLogout?: boolean }) {
+export function Login({ initialId = "", notice, retryLogout }: { initialId?: string; notice?: string; retryLogout?: LogoutRecovery }) {
 
   const [id, setId] = useState(initialId);
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [retryAvailable, setRetryAvailable] = useState(retryLogout);
+  const target = useRef<ReturnType<typeof logoutTarget>>(undefined);
+
+  useEffect(() => {
+    if (!retryAvailable) return;
+    const original = logoutTarget(retryAvailable, window.location.hash);
+    target.current = original;
+    // A sealed ticket has its own server-verified expiration.
+    if (original && "retry" in original) return;
+    const timer = window.setTimeout(() => {
+      target.current = undefined;
+      setRetryAvailable(undefined);
+      setError("로그아웃 재시도 기한이 지났거나 요청이 유효하지 않습니다. 로그인 상태를 다시 확인해 주세요.");
+    }, original ? Math.max(0, original.logoutUntil - Date.now()) : 0);
+    return () => window.clearTimeout(timer);
+  }, [retryAvailable]);
 
   async function finishLogout() {
-    if (busy) return;
+    if (busy || !target.current) return;
     setBusy(true);
-    try {
-      // The URL fragment selects a ticket in this tab and is not sent in HTTP URLs.
-      await submit("logout", { retry: true, retryContext: window.location.hash.slice(1) });
-      window.location.replace("/login");
-    } catch (failure) {
-      if (failure instanceof RequestError && ["ADMIN_LOGOUT_INVALID", "ADMIN_LOGOUT_UNCONFIRMED"].includes(failure.code))
-        setRetryAvailable(false);
-      setError(failure instanceof Error ? failure.message : "서버 로그아웃을 확인할 수 없습니다.");
+    const destination = await logoutDestination(target.current);
+    const { pathname, search, hash } = window.location;
+    if (destination === pathname + search + hash) {
+      setError("로그아웃 결과를 확인하지 못했습니다. 연결 상태를 확인해 주세요.");
       setBusy(false);
+      return;
     }
+    window.location.replace(destination);
   }
 
   async function handleLogin(event: FormEvent) {
@@ -49,7 +62,8 @@ export function Login({ initialId = "", notice, retryLogout }: { initialId?: str
       <div className="auth-login-content">
         <Wordmark />
         {retryAvailable && <section className="auth-login-form">
-          <p role="alert">이전 세션을 종료하지 못했습니다. 연결이 복구되면 로그아웃을 다시 시도해 주세요.</p>
+          <p role="alert">{retryAvailable === "network" ? "로그아웃 응답을 받지 못했습니다." : "이전 세션 종료를 확인하지 못했습니다."} 연결이 복구되면 로그아웃을 다시 시도해 주세요.</p>
+          <p className="auth-affiliation">최초 요청부터 최대 {recoverySeconds}초 동안 다시 시도할 수 있습니다. 세션이 먼저 만료되면 재시도 가능 시간이 더 짧아집니다.</p>
           <button className="auth-back" type="button" disabled={busy} onClick={finishLogout}>로그아웃 다시 시도</button>
         </section>}
         <form method="post" onSubmit={handleLogin} className="auth-login-form">

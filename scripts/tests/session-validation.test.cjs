@@ -7,7 +7,7 @@ const { snapshot } = require("../../src/lib/admin/session-store.ts");
 
 const endpoint = "http://127.0.0.1:8080/api/me/gateway/sessions/current";
 const denied = (status, code) => Response.json({code}, {status});
-const success = () => Response.json({data:{valid:true}});
+const success = () => Response.json({data:{isValid:true}});
 const loginInput = {loginId:"example", password:"fixture"};
 const signIn = () => login("", loginInput);
 const probe = ({id, profile}) => sessionProfile(id, profile.context);
@@ -54,15 +54,55 @@ test("#271 같은 로그인 확인 16건을 병합하고 완료 후 재사용하
   assert.ok((await snapshot(s.id)).raw === original.raw);
 });
 
+for (const roleCode of ["ROOT", "ACCOUNT_OPERATOR", "BILLING_OPERATOR", "CENTRAL_MASTER",
+  "CENTRAL_GENERAL", "TENANT_MASTER", "TENANT_GENERAL"]) {
+  test("#271 " + roleCode + " HTTP 200과 isValid=true 확인 후 동일 세션 유지", async t => {
+    const {normal,calls,replies} = fixture(t);
+    Object.assign(normal, {roleCode, tenantId:roleCode.startsWith("TENANT_") ? "007" : null});
+    const s = await signIn();
+    const original = await snapshot(s.id);
+    replies.push(success);
+    assert.deepEqual(await probe(s), s.profile);
+    assert.equal((await snapshot(s.id)).raw, original.raw);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].url, endpoint);
+    assert.equal(calls[1].cache, "no-store");
+  });
+}
+
+test("#271 구형 valid와 잘못된 성공 응답은 거부하고 정상 응답으로만 복구", async t => {
+  const {calls,replies} = fixture(t);
+  const s = await signIn();
+  const original = await snapshot(s.id);
+  for (const response of [
+    ...[true, false, null, "true", 1].map(valid => Response.json({data:{valid}})),
+    Response.json({data:{valid:true}},{status:202}),
+    Response.json({data:{valid:true,isValid:false}}),
+    Response.json({isValid:true}),
+    Response.json({data:null}),
+    Response.json({data:{}}),
+    Response.json({}),
+    new Response("{"),
+    ...[false, null, "true", 1, [], {}].map(isValid => Response.json({data:{isValid}})),
+    ...[201, 202, 206].map(status => Response.json({data:{isValid:true}},{status})),
+    new Response(null,{status:204}),
+  ]) {
+    replies.push(() => response);
+    await assert.rejects(probe(s), {status:502, code:"ADMIN_RESPONSE"});
+    assert.equal((await snapshot(s.id)).raw, original.raw);
+  }
+  replies.push(success);
+  assert.deepEqual(await probe(s), s.profile);
+  assert.ok(calls.slice(1).every(c => c.url === endpoint && c.cache === "no-store"));
+});
+
 test("#271 잘못된 응답과 일시 장애는 인증하지 않고 웹 세션은 재시도용으로 보존", async t => {
   const {calls,replies} = fixture(t);
   const s = await signIn();
-  for (const response of [new Response("{"),Response.json({}),Response.json({data:{valid:true}},{status:202}),
-      ...[null, false, 1, "true", undefined].map(valid => Response.json({data:{valid}})),
-      denied(404,"GWY_NOT_FOUND"),denied(503,"GWY_SESSION_CHECK_UNAVAILABLE"),denied(403,"GWY_FORBIDDEN"),
-      denied(401,"UNEXPECTED"),denied(503,"GWY_TOKEN_EXPIRED")]) {
-    replies.push(() => response);
-    await assert.rejects(probe(s), e => [403,404,502,503].includes(e.status));
+  for (const [status,code] of [[404,"GWY_NOT_FOUND"],[503,"GWY_SESSION_CHECK_UNAVAILABLE"],
+      [403,"GWY_FORBIDDEN"],[401,"UNEXPECTED"],[503,"GWY_TOKEN_EXPIRED"]]) {
+    replies.push(() => denied(status,code));
+    await assert.rejects(probe(s), status === 401 ? {status:502,code:"ADMIN_RESPONSE"} : {status,code});
     assert.deepEqual(await localProfile(s.id), s.profile);
   }
   replies.push(success);
@@ -138,6 +178,9 @@ test("ACC-12 전송 중 만료된 Access에 한해 직전 교체를 마친 현�
       return Response.json({data:{result:"NOT_CURRENT"}});
     }, () => Response.json({data:{result:"ENDED"}}));
   await probe(s);
+  // Send one second before Access expiry. The mocked reply crosses that
+  // boundary while the logout lease and server request are still live.
+  t.mock.method(Date,"now",()=> Date.parse(normal.accessExpiresAt)-1000);
   await logout(s.id,s.profile.context);
   assert.equal(calls.length,6);
   assert.deepEqual(calls.slice(4).map(c => c.body),[{accessToken:"new"},{refreshToken:"next"}]);

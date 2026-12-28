@@ -19,9 +19,12 @@ function sessionGateway() {
   const verified = new Set();
   const state = { verified, checks:0, refreshes:0, logouts:0, mode:"valid" };
   let serial = 0;
+  function endSessions(name) {
+    for (const entry of issued.values()) if (entry.name === name) entry.ended = true;
+  }
   function issue(session, name) {
     const role = identities[name];
-    for (const entry of issued.values()) if (entry.name === name) entry.ended = true;
+    endSessions(name);
     const data = { ...session(false, role), accessToken:"mock-access-" + ++serial, refreshToken:"mock-refresh-" + serial };
     if (name === "other") data.tenantId = "008";
     issued.set("Bearer " + data.accessToken, {name, data});
@@ -64,7 +67,7 @@ function sessionGateway() {
     verified.add(role);
     if (entry?.ended) send({code:"GWY_SESSION_ENDED"}, 401);
     else if (first && !state.validFirst) send({code:"GWY_PASSWORD_CHANGE_REQUIRED"}, 403);
-    else if (state.mode === "broken-json") res.end("{");
+    else if (state.mode === "broken-json") res.writeHead(200, {"cache-control":"no-store"}).end("{");
     else if (state.mode === "disconnect") res.destroy();
     else if (state.mode === "timeout") { /* Let the client's real timeout fire. */ }
     else if (typeof state.mode === "object") send(state.mode.body, state.mode.status);
@@ -76,11 +79,11 @@ function sessionGateway() {
       else send({code:"GWY_TOKEN_EXPIRED"}, 401);
     } else {
       if (state.race) state.race.retried++;
-      send({data:{valid:true}});
+      send({data:{isValid:true}});
     }
     return true;
   }
-  return Object.assign(state, {handle, issueForRace:() => "Bearer mock-access-" + serial});
+  return Object.assign(state, {handle, endSessions, issueForRace:() => "Bearer mock-access-" + serial});
 }
 
 // Intercept only this test's loopback Redis transport. The proxy neither logs
@@ -154,15 +157,20 @@ async function checkAPI({browser, origin, peer, mock, internal, rendezvous}) {
     for (const mode of [
       {status:503, body:{code:"GWY_SESSION_CHECK_UNAVAILABLE"}}, {status:404, body:{}},
       {status:502, body:{}}, "broken-json", "disconnect", "timeout", {status:200, body:{}},
-      ...[false, null, "true", 1].map(valid => ({status:200, body:{data:{valid}}})),
+      {status:200, body:{data:{}}}, {status:200, body:{data:null}},
+      ...[true, false, null, "true", 1].map(valid => ({status:200, body:{data:{valid}}})),
       {status:201, body:{data:{valid:true}}},
+      ...[false, null, "true", 1, [], {}].map(isValid => ({status:200, body:{data:{isValid}}})),
+      {status:201, body:{data:{isValid:true}}},
     ]) {
       mock.mode = mode;
       const denied = await verify();
       const status = mode === "timeout" ? 504 : mode.status >= 400 ? mode.status : 502;
       assert.match(denied.headers()["cache-control"], /no-store/);
       assert.equal(denied.status(), status, "status for " + JSON.stringify(mode));
-      assert.ok(!("roleCode" in await denied.json()));
+      const failure = await denied.json();
+      assert.ok(!("roleCode" in failure));
+      if (mode === "broken-json" || mode.status < 400) assert.equal(failure.code, "ADMIN_RESPONSE");
     }
     mock.mode = "valid";
     const ok = await verify();
@@ -197,6 +205,22 @@ async function checkAPI({browser, origin, peer, mock, internal, rendezvous}) {
     assert.equal((await again.json()).sessionType, "READY_CHECK_PENDING");
     assert.equal(mock.checks, whileWaiting);
     console.log("PASS Gateway session contract / single rotation / lost refresh not replayed");
+
+    // Account suspension and logout elsewhere both surface as GWY_SESSION_ENDED.
+    mock.mode = "valid";
+    for (const [reason, name] of [["account suspension", "account"], ["remote logout", "billing"]]) {
+      const user = await signIn(context, origin, name);
+      const check = () => internal(context, origin, "session", user);
+      assert.equal((await check()).status(), 200);
+      mock.endSessions(name);
+      const ended = await check();
+      assert.equal(ended.status(), 401, reason);
+      assert.equal((await ended.json()).code, "GWY_SESSION_ENDED");
+      assert.match(ended.headers()["cache-control"], /no-store/);
+      assert.ok(!(await context.cookies()).some(isSession));
+      assert.equal(mock.refreshes, count + 2);
+    }
+    console.log("PASS account suspension / remote logout remove the ended session without refresh");
   } finally {
     mock.mode = "valid";
     mock.race = undefined;
@@ -307,7 +331,10 @@ async function checkSSR({ browser, origin, mock, watchPage, errors, heading, sig
   try {
     const user = await signIn(context, origin, "general");
     assert.equal(user.tenantId, "007");
-    for (const mode of [unavailable, {status:404,body:{}}, {status:403,body:{code:"GWY_FORBIDDEN"}}]) {
+    for (const mode of [
+      unavailable, {status:404,body:{}}, {status:403,body:{code:"GWY_FORBIDDEN"}},
+      {status:200,body:{data:{valid:true}}}, {status:200,body:{data:{isValid:false}}},
+    ]) {
       mock.mode = mode;
       await expectBlock(page, await page.goto("/seoul"), mode.status === 403 ? "접근 권한이 없습니다" : unavailableTitle);
       mock.mode = "valid";
@@ -327,11 +354,84 @@ async function checkSSR({ browser, origin, mock, watchPage, errors, heading, sig
     await page.getByText(/다른 기기에서 로그인했거나 세션이 종료/).waitFor();
     assert.ok(!(await context.cookies()).some(isSession));
     assert.equal(mock.refreshes, count);
-    console.log("PASS SSR denies 503 404 forbidden and terminated sessions without rendering a protected screen");
+    console.log("PASS SSR denies legacy valid, isValid=false, 503, 404, forbidden and terminated sessions without rendering a protected screen");
   } finally {
     mock.mode = "valid";
     await context.close();
   }
+}
+
+const logoutPath = "/internal/admin/logout";
+const logoutButton = page => page.getByRole("button", {name:"로그아웃", exact:true});
+
+async function confirmedLogout(page, origin, response) {
+  pass(response, 200);
+  await page.waitForURL(origin + "/login");
+  await page.getByLabel("관리자 ID").waitFor();
+  assert.equal(await page.getByRole("main").getByRole("alert").count(), 0);
+  assert.equal(await page.locator("#operations-menu").count(), 0);
+  assert.ok(!(await page.context().cookies()).some(c => c.name.startsWith("moduta-admin")));
+}
+
+// Without response headers the original cookie survives. With an actual
+// Redis outage the BFF swaps it for a recovery ticket before we lose the body.
+async function checkInterruptedLogout({ page, origin, mock, heading, proxy }) {
+  const context = page.context();
+  const profile = await signIn(context, origin, "master");
+  await page.goto("/national");
+  await heading(page, "전국 운영 현황");
+  const handle = (await context.cookies()).find(isSession);
+  assert.ok(handle?.httpOnly);
+  const url = origin + logoutPath;
+  const before = mock.logouts;
+  const ticketName = "moduta-admin-logout-" + profile.context;
+  let issuedTicket = false;
+  await page.route(url, async route => {
+    if (!proxy) return route.fulfill({status:502, contentType:"application/json", body:"{"});
+    const response = await route.fetch({
+      headers:{...route.request().headers(), origin, "accept-encoding":"identity"}, maxRedirects:0,
+    });
+    const body = await response.body();
+    issuedTicket = response.status() === 503 && (await response.json()).code === "ADMIN_LOGOUT_PENDING" &&
+      response.headersArray().some(h => h.name.toLowerCase() === "set-cookie" && h.value.startsWith(ticketName + "="));
+    // Preserve status, Set-Cookie headers and byte length. Truncate just the JSON.
+    await route.fulfill({response, body:"{".padEnd(body.length)});
+  }, {times:1});
+  proxy?.disconnect();
+  const [lost] = await Promise.all([page.waitForResponse(url, {timeout:12000}), logoutButton(page).click()]);
+  pass(lost, proxy ? 503 : 502);
+  const initial = lost.request().postDataJSON();
+  const remaining = Number(lost.request().headers()["x-admin-logout-remaining-ms"]);
+  assert.ok(remaining > 0 && remaining <= 60_000);
+  assert.ok(Object.keys(initial).sort().join(",") === "context,logoutUntil" && initial.context === profile.context);
+  assert.ok(Number.isSafeInteger(initial.logoutUntil) && initial.logoutUntil > Date.now() &&
+    initial.logoutUntil <= Math.min(profile.expiresAt, Date.now() + 60_000));
+  await page.waitForURL(u => u.pathname === "/login" && u.search === "?notice=logout-network" &&
+    u.hash === "#" + profile.context + "." + initial.logoutUntil);
+  await page.getByText(/로그아웃 응답을 받지 못했습니다/).waitFor();
+  await page.getByText(/최대 60초/).waitFor();
+  assert.equal(await page.locator("#operations-menu").count(), 0);
+  const cookies = await context.cookies();
+  if (proxy) {
+    assert.ok(issuedTicket && !cookies.some(isSession));
+    assert.ok(cookies.some(c => c.name === ticketName && c.httpOnly && c.path === logoutPath));
+    proxy.restore();
+  } else {
+    assert.ok(cookies.some(c => c.name === handle.name && c.value === handle.value));
+    assert.ok(!cookies.some(c => c.name === ticketName));
+  }
+  assert.equal(mock.logouts, before);
+  const [resumed] = await Promise.all([
+    page.waitForResponse(url), page.getByRole("button", {name:"로그아웃 다시 시도", exact:true}).click(),
+  ]);
+  const retried = resumed.request().postDataJSON();
+  const retryRemaining = Number(resumed.request().headers()["x-admin-logout-remaining-ms"]);
+  assert.ok(retryRemaining > 0 && retryRemaining < remaining);
+  assert.ok(Object.keys(retried).length === 2 && retried.context === initial.context && retried.logoutUntil === initial.logoutUntil);
+  await confirmedLogout(page, origin, resumed);
+  assert.equal(mock.logouts, before + 1);
+  console.log(proxy ? "PASS damaged 503 body / recovery cookie retained / manual logout"
+    : "PASS interrupted logout / original cookie and deadline / manual logout");
 }
 
 async function checkLogout({ browser, origin, mock, watchPage, errors, heading, signedOut }) {
@@ -347,9 +447,31 @@ async function checkLogout({ browser, origin, mock, watchPage, errors, heading, 
     mock.mode = "unconfirmed";
     await page.getByRole("button",{name:"로그아웃"}).click();
     await signedOut(page);
-    await page.getByText(/서버 로그아웃을 확인할 수 없습니다/).waitFor();
+    assert.equal(new URL(page.url()).search, "?notice=unconfirmed");
+    assert.equal(await page.getByRole("main").getByRole("alert").innerText(),
+      "서버 로그아웃을 확인할 수 없습니다. 로그인 상태를 다시 확인해 주세요.");
+    assert.doesNotMatch(await page.locator("body").innerText(), /로그아웃했습니다|로그아웃 완료/);
+    assert.ok(!(await context.cookies()).some(isSession));
     await signedOut(second);
     console.log("PASS other tab signed out / Account NOT_CURRENT not presented as confirmed");
+    mock.mode = "valid";
+    await checkInterruptedLogout({page, origin, mock, heading});
+
+    await signIn(context, origin, "operator");
+    await page.setViewportSize({width:390, height:844});
+    await page.goto("/platform");
+    await heading(page, "운영 개요");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const openMenu = () => page.getByRole("button", {name:"메뉴 열기"}).click();
+    await openMenu();
+    await page.getByRole("navigation").getByRole("link", {name:"운영시간", exact:true}).click();
+    await page.waitForURL(origin + "/platform/uptime");
+    await heading(page, "지자체별 운영시간");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await openMenu();
+    const [completed] = await Promise.all([page.waitForResponse(origin + logoutPath), logoutButton(page).click()]);
+    await confirmedLogout(page, origin, completed);
+    console.log("PASS mobile platform overview and uptime / confirmed logout and cookie removal");
   } finally {
     mock.mode = "valid";
     await context.close();
@@ -448,6 +570,8 @@ async function checkRedisUI({ browser, origin, peer, proxy, mock, internal, watc
     pass(await internal(context, peer, "session", next), 401);
     assert.equal(mock.refreshes, count);
     console.log("PASS Redis disconnect / desktop and mobile SSR retry / stale logout isolated / recovered logout");
+    await checkInterruptedLogout({page, origin, mock, heading, proxy});
+    assert.equal(mock.refreshes, count);
   } finally {
     proxy.restore();
     await context.close();

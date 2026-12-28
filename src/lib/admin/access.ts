@@ -38,3 +38,6 @@ export const validPassword = (value: string) =>
 export function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
+
+export const recoverySeconds = 60;
+export const logoutUnconfirmed = "서버 로그아웃을 확인할 수 없습니다. 로그인 상태를 다시 확인해 주세요.";

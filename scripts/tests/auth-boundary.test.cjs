@@ -101,9 +101,9 @@ const { ApiError } = require("../../src/lib/admin/gateway.ts");
 const localOrigin = "http://127.0.0.1:3000";
 const changes = { currentPassword: "Temp!123", newPassword: "Next!1234" };
 
-function post(action, cookies, input) {
+function post(action, cookies, input, headers = {}) {
   return POST(new NextRequest(localOrigin + "/internal/admin/" + action, {
-    method: "POST", headers: { Origin: localOrigin, "Content-Type": "application/json", "X-Admin-Web": "1", Cookie: cookies },
+    method: "POST", headers: { Origin: localOrigin, "Content-Type": "application/json", "X-Admin-Web": "1", Cookie: cookies, ...headers },
     body: JSON.stringify(input),
   }), { params: Promise.resolve({ action }) });
 }
@@ -133,12 +133,14 @@ async function restricted(t) {
 test("ACC-20 새 세션 등록 중 다른 요청의 로그아웃은 새 자격을 종료하고 쿠키 발급을 막음", async t => {
   const { id, context, cookie, logouts } = await restricted(t);
   const started = Promise.withResolvers(), release = Promise.withResolvers(), requested = Promise.withResolvers();
+  const publish = store.publishChange;
+  t.mock.method(store, "publishChange", async (...args) => {
+    started.resolve(args[3]);
+    await release.promise;
+    return publish(...args);
+  });
   const original = store.replace;
   t.mock.method(store, "replace", async (key, before, next) => {
-    if (!before && next?.profile.sessionType === "READY_CHECK_PENDING") {
-      started.resolve(key);
-      await release.promise;
-    }
     const ok = await original(key, before, next);
     if (ok && next?.logoutRequested) requested.resolve();
     return ok;
@@ -182,7 +184,7 @@ test("Redis 장애 후 전용 쿠키로 이전 세션만 종료하며 새 로그
   assert.equal((await pending.json()).code, "ADMIN_LOGOUT_PENDING");
   assert.equal(pending.cookies.get(cookieName(id)).maxAge, 0);
   const retry = pending.cookies.get(recovery(context));
-  assert.ok(retry.httpOnly && retry.sameSite === "strict" && retry.path === "/internal/admin/logout" && !retry.value.includes(id) && !retry.value.includes(context) && retry.maxAge === 300);
+  assert.ok(retry.httpOnly && retry.sameSite === "strict" && retry.path === "/internal/admin/logout" && !retry.value.includes(id) && !retry.value.includes(context) && retry.maxAge === 60);
   assert.deepEqual(logouts, []);
   const other = await signIn();
   const next = active(other.id);
@@ -224,6 +226,45 @@ async function outage(t, cookie, context) {
   } finally { down.mock.restore(); }
 }
 
+test("503 헤더만 적용된 재시도는 원래 복구 쿠키로만 종료하고 새 로그인은 유지한다", async t => {
+  const a = await restricted(t);
+  const ticket = await outage(t, a.cookie, a.context);
+  const b = await a.signIn();
+  const cookies = active(b.id) + "; " + recovery(a.context) + "=" + ticket;
+  const original = {context:a.context, logoutUntil:Date.now()+30_000};
+  const down = t.mock.method(store, "snapshot", async () => { throw new ApiError(503, "ADMIN_SESSION_STORE"); });
+  const waiting = await post("logout", cookies, original);
+  down.mock.restore();
+  assert.equal(waiting.status, 503);
+  assert.equal(waiting.headers.get("set-cookie"), null);
+  const done = await post("logout", cookies, original);
+  assert.equal(done.status, 200);
+  assert.equal(done.cookies.get(recovery(a.context)).maxAge, 0);
+  assert.equal(done.cookies.get(cookieName(b.id)), undefined);
+  assert.equal(await sessions.localProfile(a.id), undefined);
+  assert.deepEqual(await sessions.localProfile(b.id), b.profile);
+  assert.equal(a.logouts.length, 1);
+});
+
+test("기기 시계가 느려도 남은 시간만 허용하고 서버의 최대 복구 기한은 늘리지 않는다", async t => {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const a = await restricted(t);
+  const original = {context:a.context, logoutUntil:now-90_000};
+  const send = remaining => post("logout", a.cookie, original, {"X-Admin-Logout-Remaining-Ms":remaining});
+  assert.equal((await send("0")).status, 409);
+  assert.equal((await send("invalid")).status, 400);
+  const down = t.mock.method(store, "snapshot", async () => { throw new ApiError(503, "ADMIN_SESSION_STORE"); });
+  for (const [remaining, seconds] of [["20000",20],["120000",60]]) {
+    const res = await send(remaining);
+    assert.equal(res.status, 503);
+    assert.equal(res.cookies.get(recovery(a.context)).maxAge, seconds);
+  }
+  down.mock.restore();
+  assert.equal((await send("19000")).status, 200);
+  assert.equal(a.logouts.length, 1);
+});
+
 test("복구 정보 위변조·만료는 409로 거절하고 원래 로그인도 종료하지 않음", async t => {
   const a = await restricted(t);
   const ticket = await outage(t, a.cookie, a.context);
@@ -262,7 +303,10 @@ test("Redis와 Account가 차례로 실패해도 복구 티켓을 연장하거�
   const fail = t.mock.method(global,"fetch",async () => Response.json({code:"ACC_TEMPORARY_UNAVAILABLE"},{status:503}));
   const response = await retry();
   assert.equal(response.status,502);
-  assert.equal((await response.json()).code,"ADMIN_LOGOUT_UNCONFIRMED");
+  const result = await response.json();
+  assert.equal(result.code,"ADMIN_LOGOUT_UNCONFIRMED");
+  assert.equal(result.message, "서버 로그아웃을 확인할 수 없습니다. 로그인 상태를 다시 확인해 주세요.");
+  assert.doesNotMatch(result.message,/완료|로그아웃했습니다/);
   assert.equal(fail.mock.callCount(),2);
   assert.ok(fail.mock.calls.every(c => c.arguments[0].endsWith("/account/logouts")));
   assert.equal(await sessions.localProfile(a.id), undefined);
@@ -332,4 +376,184 @@ test("ACC-20 승계 증명은 장애 중에도 직전 로그인만 연결하고 
   assert.equal(await sessions.localProfile(successor),undefined);
   assert.ok(await sessions.localProfile(b.id));
   assert.deepEqual(a.logouts,[{accessToken:"second"}]);
+});
+
+for (const seconds of [30, 59, 60, 61]) {
+  test("ACC-20 이전 복구 티켓과 승계 권한은 최초 요청 후 " + seconds + "초에 동일한 만료 기준 적용", async t => {
+    const start = Date.now();
+    let now = start;
+    t.mock.method(Date, "now", () => now);
+    const a = await restricted(t);
+    const ticket = await outage(t, a.cookie, a.context);
+    const changed = await post("password", a.cookie, { context:a.context, ...changes });
+    assert.equal(changed.status, 200);
+    const next = changed.cookies.getAll().find(c => c.value && c.name === cookieName(c.value)).value;
+    const b = await a.signIn();
+    now += seconds * 1000;
+    const retry = await post("logout", active(b.id) + "; " + recovery(a.context) + "=" + ticket, retryInput(a.context));
+    assert.equal(retry.cookies.get(cookieName(b.id)), undefined);
+    assert.ok(await sessions.localProfile(b.id));
+    if (seconds < 60) {
+      assert.equal(retry.status, 200);
+      assert.equal(await sessions.localProfile(next), undefined);
+      assert.deepEqual(a.logouts, [{accessToken:"second"}]);
+    } else {
+      assert.equal(retry.status, 409);
+      assert.equal((await retry.json()).code, "ADMIN_LOGOUT_INVALID");
+      assert.equal((await post("logout", active(next), { context:a.context })).status, 409);
+      assert.ok(await sessions.localProfile(next));
+      assert.deepEqual(a.logouts, []);
+    }
+  });
+}
+
+test("복구 티켓은 브라우저의 더 짧은 기한을 지키고 재시도로 연장되지 않는다", async t => {
+  let now = Date.now();
+  t.mock.method(Date,"now",()=>now);
+  const a = await restricted(t);
+  const lost = t.mock.method(store,"snapshot", async () => { throw new ApiError(503,"ADMIN_SESSION_STORE"); });
+  const pending = await post("logout",a.cookie,{context:a.context,logoutUntil:now+20_000});
+  const ticket = pending.cookies.get(recovery(a.context));
+  assert.equal(ticket.maxAge,20);
+  const retry = () => post("logout",recovery(a.context)+"="+ticket.value,{...retryInput(a.context),logoutUntil:now+60_000});
+  now += 19_000;
+  const again = await retry();
+  assert.equal(again.status,503);
+  assert.equal(again.headers.get("set-cookie"),null);
+  lost.mock.restore();
+  now += 1000;
+  assert.equal((await retry()).status,409);
+  assert.deepEqual(a.logouts,[]);
+});
+
+test("ACC-20 두 키 저장 후 응답 유실은 동일 승계만 확인하고 변경을 재호출하지 않는다", async t => {
+  const a = await restricted(t);
+  const publish = store.publishChange;
+  const update = t.mock.method(store,"publishChange",async (...args) => {
+    assert.ok(await publish(...args));
+    throw new ApiError(503,"ADMIN_SESSION_STORE");
+  });
+  const response = await post("password",a.cookie,{context:a.context,...changes});
+  assert.equal(response.status,200);
+  assert.equal(update.mock.callCount(),1);
+  const next = response.cookies.getAll().find(c=>c.value && c.name===cookieName(c.value)).value;
+  const receipt = await store.snapshot(a.id,true);
+  assert.equal(receipt.value.logoutTarget.id,next);
+  assert.equal(receipt.value.tokens.refresh,"");
+  assert.equal(await sessions.localProfile(a.id),undefined);
+  assert.equal((await sessions.localProfile(next)).sessionType,"READY_CHECK_PENDING");
+  assert.equal((await post("logout",a.cookie,{context:a.context})).status,200);
+  assert.deepEqual(a.logouts,[{accessToken:"second"}]);
+});
+
+test("ACC-20 저장 시 이전 버전이 바뀌거나 새 키가 이미 있으면 양쪽 모두 보존한다",async t=>{
+  const a = await restricted(t), b = await a.signIn();
+  const first = await store.snapshot(a.id), other = await store.snapshot(b.id);
+  const receipt = {profile:{...first.value.profile,expiresAt:Date.now()+30000},
+    tokens:{access:"",refresh:"",until:0},logoutTarget:{id:b.id,context:b.profile.context}};
+  await assert.rejects(store.publishChange(a.id,first,receipt,b.id,other.value),{status:409});
+  assert.equal((await store.snapshot(a.id)).raw,first.raw);
+  assert.equal((await store.snapshot(b.id)).raw,other.raw);
+  assert.ok(await store.replace(a.id,first,first.value));
+  const latest = await store.snapshot(a.id);
+  const unused = require("node:crypto").randomBytes(32).toString("base64url");
+  assert.equal(await store.publishChange(a.id,first,receipt,unused,other.value),false);
+  assert.equal(await store.snapshot(unused,true),undefined);
+  assert.equal((await store.snapshot(a.id)).raw,latest.raw);
+});
+
+test("로그아웃 담당이 의사 기록 직후 사라져도 변경 담당이 새 자격으로 한 번 종료",async t=>{
+  const a = await restricted(t);
+  const original = store.replace;
+  const paused = Promise.withResolvers(), resume = Promise.withResolvers();
+  const before = global.fetch;
+  t.mock.method(global,"fetch",async (url,options)=>{
+    if (url.endsWith("/password")) {
+      paused.resolve();
+      await resume.promise;
+    }
+    return before(url,options);
+  });
+  t.mock.method(store,"replace",async (id,previous,next)=>{
+    const ok = await original(id,previous,next);
+    if (id===a.id && ok && next?.logoutRequested) throw new Error("requester stopped");
+    return ok;
+  });
+  const changing = post("password",a.cookie,{context:a.context,...changes});
+  await paused.promise;
+  await assert.rejects(sessions.logout(a.id,a.context),/requester stopped/);
+  resume.resolve();
+  const response = await changing;
+  assert.equal(response.status,401);
+  assert.equal((await response.json()).code,"ADMIN_SIGNED_OUT");
+  assert.equal(response.headers.get("set-cookie"),null);
+  const successor = (await store.snapshot(a.id,true)).value.logoutTarget.id;
+  assert.equal(await sessions.localProfile(successor),undefined);
+  assert.equal((await store.snapshot(successor,true)).value.tokens.refresh,"");
+  assert.deepEqual(a.logouts,[{accessToken:"second"}]);
+});
+
+test("로그아웃 요청 후 변경까지 실패해도 이전 자격으로 업무·갱신을 막고 ACC-12를 완료",async t=>{
+  const a = await restricted(t);
+  const waiting = Promise.withResolvers(), finish = Promise.withResolvers();
+  const before = global.fetch, write = store.replace;
+  t.mock.method(global,"fetch",async (url,options)=>{
+    if (!url.endsWith("/password")) return before(url,options);
+    waiting.resolve();
+    await finish.promise;
+    return Response.json({code:"ACC_PASSWORD_MISMATCH"},{status:400});
+  });
+  t.mock.method(store,"replace",async (id,old,next)=>{
+    const saved = await write(id,old,next);
+    if (saved && next?.changingUntil && next.logoutRequested) throw new Error("requester stopped");
+    return saved;
+  });
+  const change = post("password",a.cookie,{context:a.context,...changes});
+  await waiting.promise;
+  await assert.rejects(sessions.logout(a.id,a.context),/requester stopped/);
+  assert.equal(await sessions.localProfile(a.id),undefined);
+  await assert.rejects(sessions.sessionProfile(a.id,a.context),{status:401});
+  await assert.rejects(sessions.change(a.id,{context:a.context,...changes}),{status:401});
+  finish.resolve();
+  const result = await change;
+  assert.equal(result.status,401);
+  assert.equal((await result.json()).code,"ADMIN_SIGNED_OUT");
+  assert.deepEqual(a.logouts,[{accessToken:"first"}]);
+  assert.equal(await sessions.localProfile(a.id),undefined);
+  const stored = await store.snapshot(a.id,true);
+  assert.equal(stored.value.tokens.access,"");
+  assert.equal(stored.value.tokens.refresh,"");
+});
+
+test("다른 탭의 세션 확인과 SSR 만료 정리는 처리 중인 종료 전용 쿠키를 보존",async t=>{
+  const a = await restricted(t);
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  t.mock.method(global,"fetch",async url=>{
+    assert.ok(url.endsWith("/account/logouts"));
+    started.resolve();
+    await finish.promise;
+    return Response.json({data:{result:"ENDED"}});
+  });
+  const pending = post("logout",a.cookie,{context:a.context});
+  await started.promise;
+  const probe = await post("session",a.cookie,{context:a.context});
+  assert.equal(probe.status,401);
+  assert.equal(probe.headers.get("set-cookie"),null);
+  const { GET } = require("../../src/app/internal/admin/[action]/route.ts");
+  const redirect = () => GET(new NextRequest(localOrigin+"/internal/admin/expired",{headers:{Cookie:a.cookie}}),
+    {params:Promise.resolve({action:"expired"})});
+  assert.equal((await redirect()).headers.get("set-cookie"),null);
+  finish.resolve();
+  assert.equal((await pending).status,200);
+  assert.equal((await redirect()).cookies.get(cookieName(a.id)).maxAge,0);
+});
+
+test("ACC-20 저장 전 장애로 승계가 실패하면 새 자격을 로그인에 쓰지 않고 종료만 요청",async t=>{
+  const a = await restricted(t);
+  t.mock.method(store,"publishChange",async()=>{throw new ApiError(503,"ADMIN_SESSION_STORE");});
+  const response = await post("password",a.cookie,{context:a.context,...changes});
+  assert.equal(response.status,503);
+  assert.equal(response.headers.get("set-cookie"),null);
+  assert.deepEqual(a.logouts,[{accessToken:"second"}]);
+  assert.equal(await store.snapshot(a.id,true),undefined);
 });

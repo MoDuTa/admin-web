@@ -2,7 +2,7 @@
 // Run only through check-session-redis.sh. Control traffic is not application traffic.
 if (process.env.ISOLATED_REDIS_TEST !== "yes") throw Error("Use scripts/check-session-redis.sh");
 const { fork } = require("node:child_process");
-const { createHash } = require("node:crypto");
+const { createHash, randomBytes } = require("node:crypto");
 const { once } = require("node:events");
 const net = require("node:net");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -18,15 +18,17 @@ process.env = {
   ADMIN_SESSION_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
 };
 require("./tests/load.cjs");
-const { login, authorized, logout, localProfile: current, refreshLockMs } = require("../src/lib/admin/session.ts");
-const { remove, snapshot } = require("../src/lib/admin/session-store.ts");
-let control, authCalls = 0;
+const { login, authorized, logout, change, localProfile: current, refreshLockMs } = require("../src/lib/admin/session.ts");
+const { remove, snapshot, replace, publishChange } = require("../src/lib/admin/session-store.ts");
+const { sessionContext } = require("../src/lib/admin/session-cookie.ts");
+let control, authCalls = 0, beforeEval;
 const names = new Set();
 const send = Redis.prototype.sendCommand;
 Redis.prototype.sendCommand = function(command, ...rest) {
   if (this !== control) {
     names.add(command.name.toUpperCase());
     if (command.name.toUpperCase() === "AUTH") authCalls++;
+    if (command.name.toUpperCase() === "EVAL") beforeEval?.(Number(command.args[1]));
   }
   return send.call(this, command, ...rest);
 };
@@ -38,20 +40,42 @@ const expectError = async (promise, status, code) => {
   ensure(outcome.status === status, "expected " + status + " got " + outcome.status);
   if (code) ensure(outcome.code === code, "expected " + code);
 };
-let expires, refreshCalls = 0, loginCalls = 0, logoutCalls = 0, onRefresh;
-const signIn = async (duration = 120000) => {
+let expires, refreshCalls = 0, loginCalls = 0, logoutCalls = 0, passwordCalls = 0;
+let onRefresh, onPassword, lastLogout, lastLogoutAt;
+const signIn = async (duration = 120000, loginId = "tester", previous = "") => {
   expires = Date.now() + duration;
-  return login("", { loginId: "tester", password: "fixture" });
+  return login(previous, { loginId, password: "fixture" });
 };
-function tokens(version) {
+const changePassword = s => change(s.id, {
+  context:s.profile.context, currentPassword:"Temp!123", newPassword:"Next!1234",
+});
+function tokens(version, until = expires) {
   return { roleCode:"TENANT_MASTER", tenantId:"002", sessionType:"NORMAL",
     isChangeRequired:false, isReadyPending:false, accessToken:"fixture-access-" + version,
-    refreshToken:"fixture-refresh-" + version, accessExpiresAt:new Date(expires).toISOString(),
-    sessionAbsoluteExpiresAt:new Date(expires).toISOString() };
+    refreshToken:"fixture-refresh-" + version, accessExpiresAt:new Date(until).toISOString(),
+    sessionAbsoluteExpiresAt:new Date(until).toISOString() };
 }
 global.fetch = async (url, options) => {
-  if (url.endsWith("/logins/admin")) { loginCalls++; return Response.json({ data:tokens(1) }); }
-  if (url.endsWith("/logouts")) { logoutCalls++; return Response.json({ data:{ result:"ENDED" } }); }
+  if (url.endsWith("/logins/admin")) {
+    loginCalls++;
+    const {loginId} = JSON.parse(options.body);
+    const data = tokens(loginId === "newer" ? 4 : 1);
+    if (loginId === "restricted")
+      Object.assign(data, {sessionType:"FIRST_CHANGE_RESTRICTED", isChangeRequired:true});
+    return Response.json({ data });
+  }
+  if (url.endsWith("/password")) {
+    passwordCalls++;
+    const session = tokens(3, Date.now() + 120000);
+    await onPassword?.();
+    return Response.json({data:{result:"CHANGED", session}});
+  }
+  if (url.endsWith("/logouts")) {
+    logoutCalls++;
+    lastLogoutAt = Date.now();
+    lastLogout = JSON.parse(options.body).accessToken;
+    return Response.json({ data:{ result:"ENDED" } });
+  }
   if (url.endsWith("/token-refreshes")) {
     refreshCalls++;
     await onRefresh();
@@ -64,6 +88,20 @@ global.fetch = async (url, options) => {
 async function worker() {
   const [session] = await once(process, "message");
   expires = session.profile.expiresAt;
+  if (process.argv[2] === "logout") {
+    // Stop after the intent or ownership claim is durable, before ACC-12.
+    const evaluate = Redis.prototype.eval;
+    Redis.prototype.eval = async function(...args) {
+      const result = await evaluate.apply(this, args);
+      if (result === 1) {
+        process.send({claimed:true, names:[...names]});
+        await once(process, "message");
+      }
+      return result;
+    };
+    await logout(session.id, session.profile.context);
+    throw Error("test: worker completed before being stopped");
+  }
   onRefresh = async () => {
     process.send({claimed:true});
     await once(process, "message");
@@ -71,11 +109,13 @@ async function worker() {
   const status = await check(session).then(() => 200, e => e.status);
   process.send({status, refreshCalls, names:[...names]}, () => process.exit(0));
 }
-async function claim(session) {
-  const child = fork(__filename, [], { stdio:["ignore","ignore","ignore","ipc"] });
-  const claimed = once(child, "message");
+async function claim(session, mode = "refresh") {
+  const child = fork(__filename, [mode], { stdio:["ignore","ignore","ignore","ipc"] });
+  const claimed = once(child, "message", {signal:AbortSignal.timeout(10000)});
   child.send(session);
-  ensure((await claimed)[0].claimed, "worker claim");
+  const [ack] = await claimed;
+  ensure(ack.claimed, "worker claim");
+  for (const name of ack.names ?? []) names.add(name);
   return { child, async release(expected) {
     const done = once(child, "message");
     child.send("release");
@@ -84,15 +124,33 @@ async function claim(session) {
     for (const name of result.names) names.add(name);
   }};
 }
+async function stopClaimant(session) {
+  const {child} = await claim(session, "logout");
+  const stopped = once(child, "exit");
+  child.kill("SIGKILL");
+  ensure((await stopped)[1] === "SIGKILL", "logout worker not killed");
+  return (await snapshot(session.id, true)).value;
+}
 // Only the first socket loses replies. Commands still reach the real Redis,
 // and the server, new sockets and control connection all remain healthy.
 async function silentConnection() {
-  let connections = 0, dropReplies, closed = false;
+  let connections = 0, dropReplies, closed = false, cutReply;
   const proxy = net.createServer(client => {
     const upstream = net.createConnection(6379, "127.0.0.1");
     client.on("error", () => client.destroy()).once("close", () => upstream.destroy());
     upstream.on("error", () => upstream.destroy()).once("close", () => client.destroy());
     client.pipe(upstream).pipe(client);
+    cutReply = onCommit => {
+      upstream.unpipe(client);
+      let ack = "";
+      upstream.on("data", reply => {
+        ack += reply;
+        if (ack.length < 4) return;
+        if (ack === ":1\r\n") onCommit();
+        client.destroy();
+      });
+      upstream.resume();
+    };
     if (++connections === 1) {
       client.once("close", () => { closed = true; });
       dropReplies = () => { upstream.unpipe(client); upstream.resume(); };
@@ -129,10 +187,124 @@ async function silentConnection() {
     await Promise.all([remove(good.id), remove(lost.id)]);
     console.log("PASS idle socket retained, silent socket 503 in", failed,
       "ms, 16 reads recovered in", recovered, "ms, one new AUTH, no replay");
+    // The server commits EVAL normally. Cut the TCP connection before a
+    // successful integer response can reach ioredis, then observe recovery.
+    await passwordHandoff(async (keyCount, operation) => {
+      let committed = false;
+      beforeEval = count => {
+        if (count !== keyCount) return;
+        beforeEval = undefined;
+        cutReply(() => { committed = true; });
+      };
+      try {
+        const result = await operation();
+        ensure(committed, "EVAL reply was not intercepted");
+        return result;
+      } finally { beforeEval = undefined; }
+    });
   } finally {
     proxy.close();
     process.env.ADMIN_SESSION_REDIS_URL = originalEndpoint;
   }
+}
+async function passwordHandoff(loseReply) {
+  const old = await signIn(45000, "restricted"), other = await signIn();
+  const before = await snapshot(old.id), foreign = await snapshot(other.id);
+  const fresh = randomBytes(32).toString("base64url");
+  const publish = id => {
+    const context = sessionContext(id);
+    const receipt = {...before.value, tokens:{access:"", refresh:"", until:0}, logoutTarget:{id, context}};
+    const next = {...foreign.value, profile:{...foreign.value.profile, context}};
+    return publishChange(old.id, before, receipt, id, next);
+  };
+  await expectError(publish(other.id), 409, "ADMIN_BUSY");
+  ensure(await control.get(key(old.id)) === before.raw && await control.get(key(other.id)) === foreign.raw,
+    "successor collision changed a key");
+  ensure(await replace(old.id, before, before.value), "advance old version");
+  const updated = await control.get(key(old.id));
+  ensure(updated !== before.raw && !await publish(fresh) &&
+    !await control.exists(key(fresh)) && await control.get(key(old.id)) === updated, "stale handoff committed");
+
+  const changes = passwordCalls, logouts = logoutCalls;
+  const next = await loseReply(2, () => changePassword(old));
+  const link = await snapshot(old.id, true), saved = await snapshot(next.id);
+  ensure(passwordCalls === changes + 1 && !await current(old.id) &&
+    link.value.logoutTarget.id === next.id && link.value.logoutTarget.context === next.profile.context &&
+    !link.value.tokens.access && !link.value.tokens.refresh && saved.value.previousLogout.context === old.profile.context &&
+    saved.value.tokens.access === tokens(3).accessToken, "handoff after lost EVAL reply");
+  ensure(!link.raw.includes(next.id) && !saved.raw.includes("fixture-") &&
+    await control.pexpiretime(key(old.id)) === old.profile.expiresAt &&
+    await control.pexpiretime(key(next.id)) === next.profile.expiresAt &&
+    next.profile.expiresAt > old.profile.expiresAt, "independent encrypted handoff deadlines");
+  await loseReply(1, () => logout(old.id, old.profile.context));
+  ensure(logoutCalls === logouts + 1 && lastLogout === tokens(3).accessToken &&
+    !await control.exists(key(next.id)) && await control.get(key(other.id)) === foreign.raw,
+    "logout after lost claim reply");
+  await Promise.all([remove(old.id), remove(other.id)]);
+  console.log("PASS two-key EVAL collision and stale version, distinct PXAT, sealed ACC-20 handoff, lost handoff and ACC-12 claim replies");
+}
+async function concurrentLogout() {
+  const first = await signIn(120000, "restricted"), prior = logoutCalls;
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  onPassword = () => { started.resolve(); return resume.promise; };
+  const changing = expectError(changePassword(first), 401, "ADMIN_SIGNED_OUT");
+  await started.promise;
+  const intent = await stopClaimant(first);
+  ensure(intent.logoutRequested && !await current(first.id) &&
+    await control.pexpiretime(key(first.id)) === intent.logoutUntil, "logout intent not durable");
+  const newer = await signIn(120000, "newer", first.id);
+  resume.resolve();
+  await changing;
+  onPassword = undefined;
+  const link = (await snapshot(first.id, true)).value.logoutTarget;
+  const confirmation = (await snapshot(link.id, true)).value;
+  ensure(!await current(first.id) && !await current(link.id) && confirmation.closing.confirmed &&
+    !confirmation.tokens.access && !confirmation.tokens.refresh && logoutCalls === prior + 1 &&
+    lastLogout === tokens(3).accessToken, "ACC-20 owner failed to close successor");
+  ensure(await control.pexpiretime(key(link.id)) === intent.logoutUntil &&
+    (await current(newer.id)).context === newer.profile.context, "logout deadline or new login changed");
+  await Promise.all([remove(first.id), remove(link.id), remove(newer.id)]);
+  console.log("PASS SIGKILL after concurrent logout intent, ACC-20 closes successor once, new login intact");
+}
+
+async function logoutRecovery() {
+  const first = await signIn(), dormant = await signIn(), short = await signIn(10000);
+  const before = Date.now(), prior = logoutCalls;
+  const [active, idle, limited] = await Promise.all([first, dormant, short].map(stopClaimant));
+  for (const [session, record] of [[first, active], [dormant, idle], [short, limited]]) {
+    const deadline = record.profile.expiresAt;
+    ensure(record.closing.owner && !record.closing.confirmed && !await current(session.id) &&
+      await control.pexpiretime(key(session.id)) === deadline &&
+      !(await control.get(key(session.id))).includes("fixture-"), "logout-only claim not sealed or fenced");
+    await expectError(check(session), 401, "ADMIN_EXPIRED");
+  }
+  ensure(limited.profile.expiresAt === short.profile.expiresAt && limited.closing.until === short.profile.expiresAt,
+    "logout extended absolute expiry");
+  ensure(active.closing.until >= before + 35000 && active.closing.until <= Date.now() + 35000 &&
+    idle.profile.expiresAt >= before + 60000 && idle.profile.expiresAt <= Date.now() + 60000, "lease/deadline");
+  const newer = await signIn(120000, "newer", first.id);
+  const contenders = Promise.allSettled([logout(first.id, first.profile.context), logout(first.id, first.profile.context)]);
+  // Let the real Redis deadlines pass. Neither the process clock nor the TTL is advanced.
+  await delay(Math.max(0, active.closing.until - Date.now() - 5000));
+  ensure(logoutCalls === prior && (await snapshot(first.id, true)).value.closing.owner === active.closing.owner,
+    "premature takeover");
+  const results = await contenders;
+  ensure(results.filter(r => r.status === "fulfilled").length === 1 &&
+    results.some(r => r.reason?.code === "ADMIN_LOGOUT_UNCONFIRMED") &&
+    lastLogoutAt >= active.closing.until && lastLogoutAt < active.profile.expiresAt &&
+    logoutCalls === prior + 1 && lastLogout === tokens(1).accessToken && !await control.exists(key(first.id)),
+    "logout takeover did not complete exactly once");
+  ensure(!await control.exists(key(short.id)) && await control.pexpiretime(key(dormant.id)) === idle.profile.expiresAt,
+    "absolute deadline or recovery deadline changed");
+  console.log("PASS SIGKILL before ACC-12, 35s ownership, one recovery winner in", lastLogoutAt - before,
+    "ms, earlier absolute expiry");
+  await delay(Math.max(0, idle.profile.expiresAt - Date.now() + 100));
+  ensure(!await control.exists(key(dormant.id)), "Redis retained expired logout credentials");
+  await expectError(logout(dormant.id, dormant.profile.context), 502, "ADMIN_LOGOUT_UNCONFIRMED");
+  ensure(logoutCalls === prior + 1 && (await current(newer.id)).context === newer.profile.context,
+    "late logout sent or new login damaged");
+  await remove(newer.id);
+  console.log("PASS actual 60s PXAT expiry, late recovery rejected, new login intact");
 }
 async function run() {
   const ca = tls.getCACertificates ? tls.getCACertificates("default") : tls.rootCertificates;
@@ -140,6 +312,9 @@ async function run() {
   console.log(process.version, tls.DEFAULT_MIN_VERSION, roots.join(", "));
   control = new Redis({host:"127.0.0.1", enableReadyCheck:false, disableClientInfo:true, maxRetriesPerRequest:1});
   control.on("error", () => {});
+  const version = (await control.info("server")).match(/^redis_version:(7\.2\.\d+)$/m)?.[1];
+  ensure(version, "expected Redis 7.2");
+  console.log("Redis", version);
   ensure((await control.config("GET","maxmemory-policy"))[1] === "noeviction" && await control.dbsize() === 0, "isolated");
   await control.acl("SETUSER", user, "reset", "on", ">" + secret, "~admin-web:*", "-@all", "+get", "+set", "+del", "+eval");
   for (const cmd of [["SCAN","0"],["KEYS","*"],["MULTI"],["SUBSCRIBE","x"],["PUBLISH","x","y"],["GET","foreign:key"]]) {
@@ -179,8 +354,9 @@ async function run() {
   await owner.release(200);
   await follower;
   ensure(refreshCalls === 0 && await control.pexpiretime(key(same.id)) === same.profile.expiresAt, "single refresh");
+  const priorLogouts = logoutCalls;
   await logout(same.id, same.profile.context);
-  ensure(!await current(same.id) && logoutCalls === 1, "single logout");
+  ensure(!await current(same.id) && logoutCalls === priorLogouts + 1, "single logout");
   console.log("PASS independent processes, one ACC-11, waiter resumed, absolute deadline restored, logout");
 
   const lost = await signIn();
@@ -214,13 +390,14 @@ async function run() {
 
   ensure(locked?.value.rotatingUntil && await control.pttl(key(outage.id)) > 0, "fail closed");
   console.log("PASS Redis disconnect and authentication outage during refresh, no memory fallback");
+  await concurrentLogout();
   const crash = await signIn(), abandoned = await claim(crash);
   const exit = once(abandoned.child, "exit");
   abandoned.child.kill("SIGKILL");
   await exit;
   const remaining = await control.pttl(key(crash.id));
   ensure(remaining > 0 && remaining <= refreshLockMs, "crash TTL");
-  await Promise.all([expectError(check(crash),401),expectError(check(outage),401)]);
+  await Promise.all([expectError(check(crash),401),expectError(check(outage),401),logoutRecovery()]);
   ensure(refreshCalls === 1 && await control.dbsize() === 0, "no takeover");
   console.log("PASS SIGKILL, real",refreshLockMs,"ms lease elapsed, no takeover, zero remaining keys");
   const observed = [...names].sort().join(" ");
@@ -228,7 +405,7 @@ async function run() {
   ensure(observed === "AUTH DEL EVAL GET", "unexpected application commands");
   control.disconnect();
 }
-setTimeout(() => process.exit(2), 85000).unref();
+setTimeout(() => process.exit(2), 120000).unref();
 (process.send ? worker() : run()).then(() => process.exit(0)).catch(error => {
   // Never dump command arguments, session handles, credentials or replies.
   console.error("FAIL", error.message?.startsWith("test: ") ? error.message : "", String(error.stack).split("\n").find(line => line.includes("test-session-redis.cjs:")));
