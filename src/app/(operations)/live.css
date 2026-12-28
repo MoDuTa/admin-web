@@ -17,19 +17,40 @@
 .live button:hover { border-color: #247060; background: #edf6f0; }
 .live button:is(.primary,[aria-pressed=true]) { background: #075c4d; color: white; border-color: #075c4d; }
 .live button.primary:hover { background: #064539; }
-.live :disabled { cursor: not-allowed; opacity: .55; }
+.live button:disabled { cursor: not-allowed; opacity: .55; }
+.live :is(input,select,textarea):disabled { background: #f5f8f6; color: #425e53; cursor: not-allowed; opacity: 1; }
 .live [role=alert], .live [role=status] { background: #e4f3ec; color: #075c4d; margin: 12px 0; padding: 12px 16px; border-radius: 8px; }
 .live [role=alert] { color: #94382c; background: #fff0ea; }
-.live .table-scroll { overflow-x: auto; }
+.live .table-scroll { max-width: 100%; overflow-x: auto; }
+.live .toolbar > h2 { align-self: center; margin-bottom: 0; }
+.live .pages { align-items: center; justify-content: flex-end; font-variant-numeric: tabular-nums; }
+.live .page-totals { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; margin-block: 20px; }
+.live .page-totals > div { display: grid; align-content: space-between; gap: 6px; padding: 16px; border-radius: 12px; border: 1px solid #d8e3dc; }
+.live .page-totals > div:first-child { color: white; background: #124b40; border-color: #124b40; }
+.live .page-totals dt { font-size: 13px; font-weight: 550; }
+.live .page-totals dd { font-size: clamp(18px,2vw,24px); letter-spacing: -.03em; font-weight: 700; font-variant-numeric: tabular-nums; }
+.live .state-tag { display: inline-block; background: #eef2f0; color: #425e53; padding: 3px 9px; border-radius: 6px; font-size: 12px; font-weight: 650; white-space: nowrap; }
+.live .state-tag:is([data-state=ACTIVE],[data-state=ACCEPTED],[data-state=SELLING]) { background: #e2f6ee; color: #04634f; }
+.live .state-tag:is([data-state=PENDING],[data-state=READY],[data-state=PLANNED],[data-state=STOPPING]) { background: #fff1d8; color: #884e0e; }
+.live .state-tag:is([data-state=STOPPED],[data-state=REJECTED],[data-state=PAUSED]) { background: #ffebe6; color: #94382c; }
 .live table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 12px 0; text-align: left; }
 .live th, .live td { padding: 12px 10px; border-bottom: 1px solid #e1e9e4; }
 .live th { background: #f1f6f3; color: #425e53; white-space: nowrap; }
 .live tr:hover td { background: #f9fbfa; }
 .live td button { font-size: 13px; min-height: 32px; padding: 5px 9px; white-space: nowrap; }
 .live dialog { margin: auto; width: min(92vw,620px); padding: 24px; border-radius: 14px; color: inherit; }
+.live dialog { overscroll-behavior: contain; overflow-y: auto; }
+.live dialog :is(form, fieldset, .grid) { min-width: 0; }
+.live dialog .dialog-title { position: sticky; inset-block-start: -24px; z-index: 1; background: white; margin: -4px 0 0; padding-block: 12px; border-bottom: 1px solid #e1e9e4; }
 .live dialog::backdrop { background: #102c2766; }
 @media(max-width: 620px) {
+  .live .page-totals { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  .live .page-totals > div { padding: 12px; }
+  .live dialog { padding: 16px; }
+  .live dialog .dialog-title { inset-block-start: -16px; }
   .live .toolbar > label { flex: 1 1 100%; }
+  .live .panel > form .toolbar > label { flex: 1 1 135px; }
+  .live .pages { justify-content: flex-start; }
   .live table { min-width: 520px; }
   .live .panel { overflow-x: auto; }
 }

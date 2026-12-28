@@ -9,6 +9,8 @@ import { PlatformWorkspace } from "@/components/operations/platform-workspace";
 import { PendingPlatform } from "@/components/operations/pending-platform";
 import { localMode } from "@/lib/admin/gateway";
 import { requireProfile } from "@/lib/admin/page";
+import { Accounts } from "./Accounts";
+import { Policy } from "./Policy";
 
 function Start({ profile }: { profile: Profile }) {
   const links = menusFor(profile).filter(menu => menu.view !== "start" && menu.view !== "waiting");
@@ -21,8 +23,8 @@ function Start({ profile }: { profile: Profile }) {
     </div>
     <div className="panel">
       <h2>연동 대기 중</h2>
-      <p className="muted">{profile.tenantId ? "AI 예측, 재배치 배정, 정비·입고, 결제·이용권, 정산·통계" :
-        profile.roleCode.startsWith("CENTRAL") ? "활성화·운영 예약, 마일리지 기준·예산, 전국 통계" :
+      <p className="muted">{profile.tenantId ? "AI 예측, 재배치 배정, 정비·입고, 결제, 정산·통계" :
+        profile.roleCode.startsWith("CENTRAL") ? "운영 중지·종료 예약, 마일리지 기준·예산, 전국 통계" :
         "서비스 모니터링, 수동 점검 및 청구 처리"} 기능은 서버 연동 준비 중입니다.</p>
     </div>
   </>;
@@ -34,7 +36,7 @@ export async function Screen({ path, search }: { path: string; search?: Platform
   if (path.split("/")[1] !== home(profile).slice(1)) redirect(home(profile));
   const menu = menusFor(profile).find(entry => entry.path === path);
   if (!menu) notFound();
-  if (profile.roleCode === "ROOT") {
+  if (profile.roleCode === "ROOT" && menu.view !== "accounts") {
     const monitor = screenForPath(path);
     if (monitor) {
       if (localMode() && process.env.ADMIN_PLATFORM_PREVIEW === "true")
@@ -45,6 +47,8 @@ export async function Screen({ path, search }: { path: string; search?: Platform
   return <section className="live" key={profile.context + path}>
     <h1>{menu.title}</h1>
     {menu.view === "start" ? <Start profile={profile}/> :
+      menu.view === "accounts" ? <Accounts profile={profile} path={path}/> :
+      menu.view === "policy" ? <Policy profile={profile}/> :
       <p className="panel">{menu.note ?? "서버 연동 준비 중입니다."}</p>}
   </section>;
 }
