@@ -1,73 +1,60 @@
-# 모두타 관리자 웹 목업
+# 모두타 관리자 웹
 
-`mockup/admin-web`은 현재 로컬에서 시연하는 행안부·지자체·플랫폼 운영진의 클릭형 목업 전체를 공유하는 브랜치입니다. Next.js App Router, TypeScript, Tailwind CSS와 기존 UI 컴포넌트를 사용합니다. 실제 API·메일 서버·백엔드 환경 변수 없이 실행됩니다.
+행정안전부, 지자체, 플랫폼 운영진을 위한 Next.js 관리자 웹입니다. 지원 범위, API 번호, 미구현 항목과 검증 이력은 [관리자 웹 개발 기록](docs/admin-web-progress.md)에 정리했습니다.
 
 ## 로컬 실행
 
-Node.js 22 (`.nvmrc`)에서 실행합니다.
+Node.js 22(`.nvmrc`)와 접근 가능한 Gateway, 관리자 계정이 필요합니다. 환경 파일이 없을 때 예시를 복사하고 실제 환경에 맞게 값을 설정합니다.
 
 ```bash
-git clone --branch mockup/admin-web https://github.com/MoDuTa/admin-web.git
-cd admin-web
 npm ci
+cp -n .env.example .env.local
 npm run dev
 ```
 
-[http://localhost:3000/login](http://localhost:3000/login)을 엽니다. 이미 저장소가 있다면 `git fetch origin` 후 `git switch mockup/admin-web`으로 전환합니다.
+[관리자 로그인](http://localhost:3000/login)에서 발급받은 관리자 ID로 접속합니다. 인증에 실패하면 오류가 표시됩니다. 기존 시연 계정과 브라우저에 저장한 비밀번호는 사용하지 않습니다.
+
+## 배포 및 세션 설정
+
+아래 값은 Next 서버의 실행 시점에 전달합니다. 브라우저 환경 변수와 Docker 빌드 인자에는 넣지 않습니다.
+
+| 서버 환경 변수 | 로컬 | 배포 환경 |
+| --- | --- | --- |
+| `ADMIN_WEB_LOCAL_MODE` | 예시 파일은 `true`이며 두 주소 모두 루프백이어야 합니다. | 생략 또는 `false` |
+| `ADMIN_PLATFORM_PREVIEW` | 기본 false. 로컬 모드에서만 true 허용 | 생략 또는 false |
+| `MODUTA_GATEWAY_URL` | `http://127.0.0.1:8080` | `http://gateway.central:8080` 필수. 경로·끝 슬래시 제외 |
+| `ADMIN_WEB_ORIGIN` | `http://localhost:3000` | 사용자 브라우저의 HTTPS 원점 필수. 끝 슬래시 제외 |
+| `TRUST_CLOUDFRONT_VIEWER_ADDRESS` | 기본 `false`로 루프백 모의 주소 사용 | 기본 `false`이면 로그인 차단. CloudFront 덮어쓰기와 직접 접근 차단, Gateway 신뢰 조건 합의 후에만 `true` |
+| `ADMIN_SESSION_REDIS_URL` | 단일 프로세스는 공란, 로컬 공유 시험은 격리한 `redis://127.0.0.1:6379/0` | 미설정 |
+| `ADMIN_SESSION_REDIS_HOST`, `ADMIN_SESSION_REDIS_PORT` | 로컬 URL과 혼용 금지 | 공통 ElastiCache 쓰기 DNS 필수, 포트 기본 6379 |
+| `ADMIN_SESSION_REDIS_USERNAME` | 로컬 URL과 혼용 금지 | 전용 ACL 사용자 필수. default 사용 금지 |
+| `ADMIN_SESSION_REDIS_PASSWORD`, `ADMIN_SESSION_ENCRYPTION_KEY` | 로컬 Redis도 암호화 키 필요 | Vault `moduta/demo/admin-web.central`에서 Secret으로 각각 주입. 두 Pod 동일 값 |
+
+브라우저는 같은 출처의 `POST /internal/admin/{login,logout,session,password,run,ready}`만 호출합니다. Next가 Gateway 경로에 `/api`를 한 번 붙입니다. ACC-11은 보호 요청의 401 `GWY_TOKEN_EXPIRED`에만 서버가 실행합니다. 최초 변경 후 `/ready`에서 현재 소속의 `GET /api/admin/tenant/tenants/{tenantId}`를 즉시 확인하고 403 `GWY_READY_CHECK_PENDING`이면 약 10초 후 다시 확인합니다. 같은 소속 200에서 기존 세션을 유지합니다. 이 경로와 로그인·세션 응답은 캐시하지 않습니다.
+
+배포 시 TLS 1.2 이상과 서버 인증서·호스트 이름 검증을 사용합니다. ACL 제안은 `on ~admin-web:* -@all +get +set +del +eval`입니다. AES-256-GCM 키는 독립적인 32바이트 난수의 표준 Base64 44자로, 패딩을 포함하고 줄바꿈을 제외합니다. 두 Pod가 동시에 같은 버전을 사용해야 합니다. 키 변경 및 이전 키 영역에서 전환할 때 재로그인을 안내합니다. 토큰·비밀번호·키를 로그나 저장소에 넣지 마세요. 세션과 갱신 잠금은 한 키에서 절대 만료와 30초 갱신 기한을 지킵니다. Redis 장애는 이용을 차단합니다. 메모리 세션은 로컬 모드를 명시하고 Redis 설정이 없을 때만 사용합니다.
+
+## 플랫폼 화면 확인
+
+ROOT로 인증하면 `/platform`의 운영 개요와 `/platform/uptime`의 지자체별 운영시간을 볼 수 있습니다. 데이터 제공 전에는 카드와 차트 영역에 연동 준비 상태를 표시합니다. 기존 시연 화면은 두 원점이 루프백인 로컬 서버에서 `ADMIN_WEB_LOCAL_MODE=true`, `ADMIN_PLATFORM_PREVIEW=true`로 설정하고 재시작한 후 확인합니다. 로그인과 권한 검사는 동일합니다. 브라우저 검사에서는 격리된 모의 Gateway로 실제 계정 없이 두 표시 모드를 확인합니다.
+
+## 검증
 
 ```bash
 npm run lint
+npx --no-install tsc --noEmit
+npm test
+node --test scripts/review-auth-regression.cjs scripts/platform-monitoring-regression.cjs
+node scripts/review-workspace-regression.cjs
+python3 -B ci/checks.py
 npm run build
-npm run start
+npm run test:browser
+sh scripts/check-session-redis.sh
 ```
 
-개발 출력은 `.next-dev`, 프로덕션 빌드 출력은 `.next`입니다. Webpack 기반 `next build`와 원격 develop의 standalone·Docker·CI 설정을 함께 사용합니다.
+Python 검사는 3.11 이상을 사용합니다. 브라우저 검사는 설치된 Chrome, 빌드된 standalone 서버와 테스트 전용 로컬 HTTP Gateway를 사용합니다. 격리된 테스트용 Redis 주소를 `ADMIN_SESSION_REDIS_URL=redis://127.0.0.1:포트`로 주고 실행하면 두 Next 서버 사이의 갱신과 로그아웃도 확인합니다. Redis 검사는 Docker에서 호스트 포트 없이 임시 Redis 7.2와 Node 22를 띄워 ACL, 만료, 암호화, 동시 갱신, 연결 단절과 프로세스 강제 종료를 확인합니다. 실제 Gateway·ElastiCache·CloudFront 검증은 별도입니다. 개발 출력은 `.next-dev`, 프로덕션 출력은 `.next`입니다.
 
-## 테스트 계정
-
-| 역할 | 로그인 ID | 비밀번호 | 소속 | 첫 화면 |
-| --- | --- | --- | --- | --- |
-| 행안부 관리자 | `central.ops` | `1234` | 행정안전부 | `/national` |
-| 지자체 관리자 | `sd.operator` | `1234` | 서울특별시 | `/seoul` |
-| 플랫폼 운영진 | `platform.ops` | `1234` | 모두타 운영센터 | `/platform` |
-
-ID로 역할과 소속을 판단합니다. 최초 비밀번호 변경용 계정은 `central.first`, `sd.admin`, `platform.first`이고 임시 비밀번호는 `Temp!2026`입니다. 변경 완료 후 각 역할의 첫 화면으로 이동합니다. 비밀번호 변경 규칙은 기존 목업 그대로입니다.
-
-업무 이메일은 계정 ID 뒤에 `@moduta.example`을 붙입니다. 비밀번호 재설정은 **비밀번호를 잊으셨나요? → 링크 요청 → 메일 발송 안내의 모의 링크 → 새 비밀번호 → 저장 완료**로 시연합니다. 실제 메일은 발송하지 않습니다.
-
-로그인은 탭의 sessionStorage, 비밀번호 변경·등록·배정은 브라우저의 localStorage에 저장됩니다. 기존에 비밀번호를 바꾼 계정은 변경한 값을 사용합니다. 초기 데이터로 시연하려면 새 비공개 브라우징 세션을 사용하세요. `localhost`와 `127.0.0.1`은 서로 다른 저장소를 사용합니다. 개인 브라우저 저장소는 브랜치에 포함되지 않습니다.
-
-## 전체 목업 범위와 대표 흐름
-
-- **공통 인증:** 역할별 로그인, 최초 변경, 재설정 전체 과정. 로그인은 한강 자전거 사진, 비밀번호 화면은 로고가 포함된 지도 SVG를 사용합니다.
-- **행안부:** 전국 운영 현황, 참여 지자체, 이용 통계, 데이터 연동, 마일리지 예산·지급 기준, 약관. 도시 단위 테넌트 등록·연동 준비·활성화·상태 변경·대표 계정 재발급과 7개 고정 메뉴를 포함합니다.
-- **지자체:** 현장 운영, 재고·이용·정산, 재배치·작업·신고·보정, 자산·정책, 권한·계정과 5개 고정 메뉴를 포함합니다.
-- **플랫폼:** 밝은 서비스 모니터링, 운영시간, 헬스체크, 트래픽 분석, 서킷 브레이커, 장애 이력과 기존 6개 메뉴를 포함합니다.
-- **공통 작업:** 표의 행 선택·상세·검색·필터·탭·등록·수정·배정. ActionDialog의 배경 스크롤 잠금, 가운데 폼 스크롤, 닫기 후 위치·포커스 복원을 포함합니다.
-- **기존 출입 관리 예시:** `/access`에 보존했습니다.
-
-행안부는 **참여 지자체 → 테넌트 등록**에서 새 도시를 입력해 목록·상세를 확인합니다. 등록 직후 상태는 기존 목업의 **준비 중**을 유지합니다.
-
-지자체는 **서울시 현장 운영 → 지금 처리할 일의 뚝섬역·서울숲 6대 배차 → 기사·차량 배정**에서 **서준호 / 성동 02호**를 선택합니다. 성수역 상차 6대, 뚝섬역 하차 4대, 서울숲 하차 2대가 목록·상세·작업 관리에 반영되고 새로고침 뒤에도 유지됩니다.
-
-플랫폼은 `/platform`에서 **서울 기본 → 감지 시각 보기(10:28) → 현재 시각으로 → 대전 → 서울**을 누릅니다. 수치·차트 선택선과 점·오른쪽 정보·장애 기록이 함께 바뀝니다. [모니터링 시안·데이터 설명](docs/platform-monitoring.md)을 참고하세요. 헬스체크의 도시 선택, 트래픽 분석의 기간·서비스 전환도 포함합니다.
-
-## 코드·자산과 검증 기록
-
-| 위치 | 내용 |
-| --- | --- |
-| `src/app/(auth)/`, `src/components/auth/` | 인증 화면과 공통 이미지 패널 |
-| `src/app/(operations)/`, `src/components/dashboards/` | 세 역할의 전체 라우트와 대시보드 |
-| `src/components/operations/` | 운영 셸, 탭, 표·상세, 공통 대화상자, 모니터링 |
-| `src/lib/` | 전체 Figma fixture, 역할·라우트 매핑, 도시 테넌트, 목업 계정·저장소·시계열 |
-| `public/auth/riverside-bicycle.jpg` | 로그인 왼쪽 사진 |
-| `public/moduta-auth-map.svg` | 비밀번호 화면의 지도와 로고 |
-| `public/brand/moduta-transparent.svg` | 운영 화면의 투명 로고 |
-| `public/fonts/` | 로컬 한글 폰트와 라이선스 |
-
-[Figma 프레임별 구현 대조표](docs/figma-coverage.md), [전체 목업 검증 기록](docs/qa/full-mockup/results.md), [밝은 플랫폼 화면 캡처](docs/qa/platform-monitoring/results.md)를 제공합니다. 과거 인증 검증은 `docs/qa/2026-12-08/`에 날짜별로 보존합니다.
-
-빌드 산출물, node_modules, .DS_Store, 환경 변수·비밀값과 개인 편집기 변경은 공유 변경에 포함하지 않습니다.
+기존 디자인과 시연 기록은 [Figma 대조표](docs/figma-coverage.md), [기존 목업 검증](docs/qa/full-mockup/results.md), [모니터링 시안](docs/platform-monitoring.md)에 있습니다. 과거 화면의 시연 절차는 현재 API 연동 결과와 구분합니다. 공통 이미지와 한글 글꼴은 `public/auth/`, `public/brand/`, `public/moduta-auth-map.svg`, `public/fonts/`를 사용합니다.
 
 ## 협업과 검증
 

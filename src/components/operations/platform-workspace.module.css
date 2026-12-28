@@ -208,3 +208,16 @@
   .accountingNote strong { display: block; margin-bottom: 4px; }
   .mobileDemo { display: block; font-size: 10px; color: #6b7d73; margin: 20px 0 0; }
 }
+
+.emptyMetric {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 10px;
+  min-height: 156px;
+  color: #546c61;
+  background: #f6f9f7;
+  border-radius: 8px;
+  text-align: center;
+  padding: 18px;
+}

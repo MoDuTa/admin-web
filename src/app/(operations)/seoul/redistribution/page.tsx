@@ -1,10 +1,5 @@
-import { ProposalWorkspace } from "./proposal-workspace";
+import { Screen } from "@/components/live/Screen";
 
-export default async function RedistributionPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ proposal?: string | string[] }>;
-}) {
-  const { proposal } = await searchParams;
-  return <ProposalWorkspace initialProposal={typeof proposal === "string" ? proposal : undefined} />;
+export default function Page() {
+  return <Screen path="/seoul/redistribution" />;
 }

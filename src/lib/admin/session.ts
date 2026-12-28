@@ -1,0 +1,227 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { object, roles, validPassword, validTenant, type Role } from "./access";
+import { tenantSafe } from "./commands";
+import { ApiError, forbidden, gateway, invalid, malformed, type RequestSpec } from "./gateway";
+import { checkSessionConfig, snapshot, remove, replace, type Session } from "./session-store";
+
+export const cookie = "moduta-admin";
+// One 15s Gateway request plus Redis claim/read/finalize and scheduling margin.
+// The lock is embedded in the session and can never outlive its absolute expiry.
+export const refreshLockMs = 30_000;
+
+export async function current(id: string) {
+  return (await snapshot(id))?.value.profile;
+}
+
+function expired(): never { throw new ApiError(401, "ADMIN_EXPIRED"); }
+
+function readTokens(value: unknown) {
+  if (!object(value)) malformed();
+  const { accessToken, refreshToken, accessExpiresAt, sessionAbsoluteExpiresAt, sessionType } = value;
+  const until = typeof accessExpiresAt === "string" ? Date.parse(accessExpiresAt) : NaN;
+  const expiresAt = typeof sessionAbsoluteExpiresAt === "string" ? Date.parse(sessionAbsoluteExpiresAt) : NaN;
+  if (typeof accessToken !== "string" || !/^[!-~]+$/.test(accessToken) ||
+      typeof refreshToken !== "string" || !/^[!-~]+$/.test(refreshToken) ||
+      !(until > Date.now()) || !(expiresAt >= until) ||
+      !(sessionType === "NORMAL" || sessionType === "FIRST_CHANGE_RESTRICTED" || sessionType === "READY_CHECK_PENDING")) malformed();
+  return { tokens: { access: accessToken, refresh: refreshToken, until }, expiresAt, sessionType } as const;
+}
+
+function create(value: unknown): Session {
+  const { tokens, expiresAt, sessionType } = readTokens(value);
+  if (!object(value)) malformed();
+  const { roleCode, isChangeRequired, isReadyPending } = value;
+  const tenantId = value.tenantId ?? null;
+  if (typeof roleCode !== "string" || !Object.hasOwn(roles, roleCode)) forbidden();
+  if (tenantId !== null && !validTenant(tenantId)) malformed();
+  if (roleCode.startsWith("TENANT_") !== (tenantId !== null) ||
+      isChangeRequired !== (sessionType === "FIRST_CHANGE_RESTRICTED") ||
+      isReadyPending !== (sessionType === "READY_CHECK_PENDING") ||
+      (isReadyPending && roleCode !== "TENANT_MASTER")) malformed();
+  return { tokens, profile: { context: randomUUID(), roleCode: roleCode as Role, sessionType, tenantId, expiresAt } };
+}
+
+async function install(previous: string, session: Session, id = randomBytes(32).toString("base64url")) {
+  await remove(previous);
+  if (!await replace(id, null, session)) expired();
+  return { id, profile: session.profile };
+}
+
+export async function login(previous: string, input: Record<string, unknown>, viewer?: string) {
+  const loginId = typeof input.loginId === "string" ? input.loginId.trim() : "";
+  const password = input.password;
+  if (loginId.length < 4 || loginId.length > 40 || typeof password !== "string" || !password || password.length > 64) invalid();
+  checkSessionConfig();
+  const id = randomBytes(32).toString("base64url");
+  // Check store availability before replacing the current Account login.
+  if (await snapshot(id)) throw new ApiError(503, "ADMIN_SESSION_STORE");
+  const result = await gateway({ path: "/account/logins/admin", method: "POST", body: { loginId, password }, viewer });
+  return install(previous, create(result.data), id);
+}
+
+async function requireSession(id: string, context: unknown) {
+  const record = await snapshot(id);
+  if (!record) expired();
+  if (record.value.profile.context !== context) throw new ApiError(409, "ADMIN_CONTEXT");
+  return record;
+}
+
+async function available(id: string, context: unknown) {
+  for (let wait = 30; ; wait = Math.min(wait * 2, 250)) {
+    const record = await requireSession(id, context);
+    if (!record.value.rotatingUntil) return record;
+    await delay(wait);
+  }
+}
+
+async function rotate(id: string, context: unknown, old: Session["tokens"]) {
+  for (;;) {
+    const before = await available(id, context);
+    const session = before.value;
+    // A late 401 from an old bearer can reuse the completed rotation.
+    if (old.refresh !== session.tokens.refresh) return;
+    const rotationOwner = randomUUID();
+    const rotatingUntil = Math.min(session.profile.expiresAt, Date.now() + refreshLockMs);
+    if (!await replace(id, before, { ...session, rotatingUntil, rotationOwner })) continue;
+    const claimed = await requireSession(id, context);
+    if (claimed.value.rotationOwner !== rotationOwner || claimed.value.rotatingUntil !== rotatingUntil) expired();
+    try {
+      const { data } = await gateway({ path: "/account/token-refreshes", method: "POST",
+        body: { refreshToken: old.refresh } });
+      const next = readTokens(data);
+      // Account may already see NORMAL. Only the tenant detail probe can promote our UI.
+      const advanced = session.profile.sessionType === "READY_CHECK_PENDING" && next.sessionType === "NORMAL";
+      if (next.expiresAt !== session.profile.expiresAt || (!advanced && next.sessionType !== session.profile.sessionType) ||
+          next.tokens.refresh === old.refresh) malformed();
+      if (Date.now() >= rotatingUntil) expired();
+      if (!await replace(id, claimed, { ...session, tokens: next.tokens })) expired();
+      return;
+    } catch {
+      // Never resend ACC-11 or restore the original record after response loss.
+      await replace(id, claimed, null);
+      expired();
+    }
+  }
+}
+
+// A page check never consumes the single-use refresh token.
+export async function sessionProfile(id: string, context: unknown) {
+  return (await requireSession(id, context)).value.profile;
+}
+
+async function request(id: string, context: unknown, spec: RequestSpec, probe: boolean) {
+  for (let attempt = 0; ; attempt++) {
+    const { value: { profile, tokens } } = await available(id, context);
+    if (probe) {
+      if (profile.roleCode !== "TENANT_MASTER" || profile.sessionType !== "READY_CHECK_PENDING" ||
+          spec.path !== "/admin/tenant/tenants/" + profile.tenantId || spec.method !== "GET") forbidden();
+    } else if (profile.sessionType !== (spec.path === "/me/account/password" ? "FIRST_CHANGE_RESTRICTED" : "NORMAL")) {
+      forbidden();
+    }
+    if (profile.tenantId && spec.tenantId && profile.tenantId !== spec.tenantId) forbidden();
+    try {
+      const result = await gateway(spec, tokens.access);
+      await requireSession(id, context);
+      const tenant = profile.tenantId ?? spec.tenantId ?? spec.filterTenant;
+      if (tenant && !tenantSafe(result.data, tenant)) throw new ApiError(403, "GWY_TENANT_MISMATCH");
+      return result;
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      if (error.code === "GWY_SESSION_ENDED") {
+        await remove(id);
+        expired();
+      }
+      if (error.status !== 401) throw error;
+      if (attempt || error.code !== "GWY_TOKEN_EXPIRED") {
+        await remove(id);
+        expired();
+      }
+      await rotate(id, context, tokens);
+    }
+  }
+}
+
+export function authorized(id: string, context: unknown, spec: RequestSpec) {
+  return request(id, context, spec, false);
+}
+
+// Never accept a tenant, a command or an arbitrary path from the waiting screen.
+export async function checkReady(id: string, context: unknown) {
+  const { value: { profile } } = await available(id, context);
+  const tenant = profile.tenantId;
+  if (profile.roleCode !== "TENANT_MASTER" || !validTenant(tenant)) forbidden();
+  if (profile.sessionType === "NORMAL") return { ready: true }; // another tab completed the probe
+  if (profile.sessionType !== "READY_CHECK_PENDING") forbidden();
+  try {
+    const result = await request(id, context, {
+      path: "/admin/tenant/tenants/" + tenant, method: "GET", filterTenant: tenant,
+    }, true);
+    if (result.httpStatus !== 200 || !object(result.data) || result.data.tenantId !== tenant) malformed();
+  } catch (error) {
+    if (error instanceof ApiError && error.code === "ADMIN_FORBIDDEN") {
+      const latest = await sessionProfile(id, context);
+      if (latest.sessionType === "NORMAL" && latest.tenantId === tenant && latest.roleCode === profile.roleCode)
+        return { ready: true };
+    }
+    throw error;
+  }
+  for (;;) {
+    const latest = await available(id, context);
+    const current = latest.value.profile;
+    if (current.tenantId !== tenant || current.roleCode !== profile.roleCode) forbidden();
+    if (current.sessionType === "NORMAL") return { ready: true };
+    if (current.sessionType !== "READY_CHECK_PENDING") forbidden();
+    if (await replace(id, latest, { ...latest.value, profile: { ...current, sessionType: "NORMAL" } }))
+      return { ready: true };
+  }
+}
+
+export async function change(id: string, input: Record<string, unknown>) {
+  const { currentPassword, newPassword, context } = input;
+  const before = await available(id, context);
+  const session = before.value;
+  if (session.profile.sessionType !== "FIRST_CHANGE_RESTRICTED") forbidden();
+  if (typeof currentPassword !== "string" || !currentPassword.trim() || currentPassword.length > 64 ||
+      typeof newPassword !== "string" || !validPassword(newPassword) || currentPassword === newPassword) invalid();
+  const changingUntil = Date.now() + 60000;
+  if ((session.changingUntil ?? 0) > Date.now() ||
+      !await replace(id, before, { ...session, changingUntil })) throw new ApiError(409, "ADMIN_BUSY");
+  try {
+    const { data } = await authorized(id, context, { path: "/me/account/password", method: "PUT",
+      body: { currentPassword, newPassword } });
+    const latest = await requireSession(id, context);
+    if (!await replace(id, latest, null)) expired();
+    if (!object(data)) malformed();
+    if (data.result === "CHANGED_LOGIN_REQUIRED") return null;
+    if (data.result !== "CHANGED") malformed();
+    const next = create(data.session);
+    if (next.profile.roleCode !== session.profile.roleCode || next.profile.tenantId !== session.profile.tenantId ||
+        next.profile.sessionType === "FIRST_CHANGE_RESTRICTED") malformed();
+    return install("", next);
+  } catch (error) {
+    const latest = await snapshot(id);
+    if (latest?.value.changingUntil === changingUntil && !latest.value.rotatingUntil)
+      await replace(id, latest, { ...latest.value, changingUntil: undefined });
+    throw error;
+  }
+}
+
+export async function logout(id: string, context: unknown) {
+  let record;
+  do {
+    if (!await current(id)) return;
+    record = await available(id, context);
+  } while (!await replace(id, record, null));
+  const { access, refresh, until } = record.value.tokens;
+  const body = until > Date.now() ? { accessToken: access } : { refreshToken: refresh };
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const { data } = await gateway({ path: "/account/logouts", method: "POST", body });
+      if (!object(data) || (data.result !== "ENDED" && data.result !== "NOT_CURRENT")) malformed();
+      return;
+    } catch (error) {
+      if (attempt || !(error instanceof ApiError) || error.status < 500) throw error;
+    }
+  }
+}

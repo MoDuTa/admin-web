@@ -1,5 +1,5 @@
-import SeoulDashboard from "@/components/dashboards/seoul-dashboard";
+import { Screen } from "@/components/live/Screen";
 
-export default function SeoulPage() {
-  return <SeoulDashboard />;
+export default function Page() {
+  return <Screen path="/seoul" />;
 }

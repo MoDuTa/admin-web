@@ -1,0 +1,143 @@
+import { object, validTenant } from "./access";
+
+export const GATEWAY_TIMEOUT_MS = 15_000;
+
+const messages: Record<string, string> = {
+  ACC_LOGIN_FAILED: "관리자 ID 또는 비밀번호를 확인해 주세요.",
+  ACC_ACCOUNT_STOPPED: "사용이 중지된 계정입니다. 상위 관리자에게 문의해 주세요.",
+  ACC_TEMP_PASSWORD_EXPIRED: "임시 비밀번호가 만료됐습니다. 상위 관리자에게 재발급을 요청해 주세요.",
+  ACC_TENANT_TERMINATED: "운영이 종료된 지자체입니다.",
+  ACC_PASSWORD_MISMATCH: "현재 비밀번호를 확인해 주세요.",
+  ACC_PASSWORD_SAME: "현재 비밀번호 및 로그인 ID와 다른 비밀번호를 입력해 주세요.",
+  ACC_CREDENTIAL_CHANGED: "계정 정보가 변경됐습니다. 다시 로그인해 주세요.",
+  ACC_SESSION_NOT_ISSUED: "세션 발급을 확인할 수 없습니다. 다시 로그인해 주세요.",
+  GWY_LIMIT_UNAVAILABLE: "로그인 요청 한도를 확인할 수 없습니다. 운영 담당자에게 문의해 주세요.",
+  GWY_READY_CHECK_PENDING: "지자체 준비 확인을 기다리고 있습니다.",
+  GWY_TENANT_MISMATCH: "소속 지자체만 조회할 수 있습니다.",
+  ADMIN_SESSION_CONFIG: "공유 세션 저장소의 연결 설정을 확인해 주세요.",
+  ADMIN_SESSION_STORE: "세션 저장소 연결을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+  ADMIN_CONFIG: "Gateway 연결 설정을 확인해 주세요.",
+  ADMIN_VIEWER_ADDRESS: "로그인 요청의 접속 주소를 확인할 수 없습니다. 운영 담당자에게 문의해 주세요.",
+  ADMIN_RESPONSE: "서버 응답을 확인할 수 없습니다. 처리 결과를 다시 조회해 주세요.",
+  ADMIN_NETWORK: "Gateway와 연결할 수 없습니다. 잠시 후 다시 확인해 주세요.",
+  ADMIN_TIMEOUT: "응답 시간이 초과됐습니다. 다시 제출하기 전에 처리 결과를 확인해 주세요.",
+  ADMIN_EXPIRED: "로그인 시간이 만료됐습니다. 다시 로그인해 주세요.",
+  ADMIN_CONTEXT: "로그인 정보가 변경됐습니다. 다시 접속해 주세요.",
+};
+
+export class ApiError extends Error {
+  constructor(readonly status: number, readonly code: string, detail?: string,
+              readonly requestId?: string, readonly retryAfter?: number) {
+    super(messages[code] ?? detail ?? ({
+      400: "입력값을 확인해 주세요.", 401: "다시 로그인해 주세요.",
+      403: "이 작업을 수행할 권한이 없습니다.", 404: "대상을 찾을 수 없습니다.",
+      409: "상태가 변경됐습니다. 다시 조회해 주세요.", 429: "요청이 많습니다. 잠시 후 다시 시도해 주세요.",
+    } as Record<number, string>)[status] ?? "요청을 처리할 수 없습니다. 처리 결과를 확인해 주세요.");
+  }
+}
+
+export function invalid(): never { throw new ApiError(400, "ADMIN_INVALID"); }
+export function malformed(): never { throw new ApiError(502, "ADMIN_RESPONSE"); }
+export function forbidden(): never { throw new ApiError(403, "ADMIN_FORBIDDEN"); }
+
+export type RequestSpec = {
+  path: string;
+  method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
+  body?: unknown;
+  tenantId?: string;
+  // A central lookup may be filtered by tenant without a routing header.
+  filterTenant?: string;
+  key?: string;
+  viewer?: string;
+};
+export type Payload = { data: unknown; page?: { nextCursor?: string | null; size?: number }; [k: string]: unknown };
+
+function loopbackOrigin(value: string | undefined) {
+  if (!value) return false;
+  try {
+    const url = new URL(value);
+    return url.origin === value && /^https?:$/.test(url.protocol) && url.port !== "0" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  } catch { return false; }
+}
+
+// Standalone browser tests also run production builds. An explicit opt-in and
+// two loopback origins keep test behavior away from the internal Gateway.
+export function localMode(): boolean {
+  return typeof window === "undefined" && process.env.ADMIN_WEB_LOCAL_MODE === "true" &&
+    loopbackOrigin(process.env.MODUTA_GATEWAY_URL) && loopbackOrigin(process.env.ADMIN_WEB_ORIGIN);
+}
+
+function gatewayOrigin() {
+  if (typeof window === "undefined") {
+    const value = process.env.MODUTA_GATEWAY_URL;
+    if (value && localMode()) return value;
+    if (process.env.ADMIN_WEB_LOCAL_MODE !== "true" && value === "http://gateway.central:8080") return value;
+  }
+  throw new ApiError(503, "ADMIN_CONFIG");
+}
+
+function validViewerAddress(value: string): boolean {
+  const parts = /^(\[[a-fA-F0-9:.]+\]|[a-fA-F0-9:.]+):([1-9]\d{0,4})$/.exec(value);
+  if (!parts || Number(parts[2]) > 65535) return false;
+  const host = parts[1];
+  if (!host.includes(":")) {
+    return /^\d+\.\d+\.\d+\.\d+$/.test(host) &&
+      host.split(".").every(part => Number(part) <= 255 && String(Number(part)) === part);
+  }
+  try {
+    // The URL parser validates the IPv6 literal, including compressed forms.
+    const literal = host.startsWith("[") ? host : "[" + host + "]";
+    return new URL("http://" + literal).hostname.startsWith("[");
+  } catch { return false; }
+}
+
+function loginAddress(viewer?: string) {
+  // Enable only behind an edge that replaces the header and blocks direct ingress.
+  if (process.env.TRUST_CLOUDFRONT_VIEWER_ADDRESS === "true") {
+    if (viewer && validViewerAddress(viewer)) return viewer;
+  } else if (localMode()) {
+    return "127.0.0.1:3000";
+  }
+  throw new ApiError(503, "ADMIN_VIEWER_ADDRESS");
+}
+
+export async function gateway(spec: RequestSpec, token?: string): Promise<Payload> {
+  const origin = gatewayOrigin();
+  const { path, body, method, tenantId, key, viewer } = spec;
+  if (!/^\/[a-z0-9_/-]+(?:\?.*)?$/i.test(path) || path.includes("//") || /^\/api(?:[/?]|$)/i.test(path)) invalid();
+  const headers = new Headers({ Accept: "application/json" });
+  if (token) headers.set("Authorization", "Bearer " + token);
+  if (body !== undefined) headers.set("Content-Type", "application/json");
+  if (tenantId !== undefined) {
+    if (!validTenant(tenantId)) invalid();
+    headers.set("X-Tenant-ID", tenantId);
+  }
+  if (key) headers.set("Idempotency-Key", key);
+  if (path === "/account/logins/admin") {
+    headers.set("CloudFront-Viewer-Address", loginAddress(viewer));
+  }
+  const signal = AbortSignal.timeout(GATEWAY_TIMEOUT_MS);
+  try {
+    const response = await fetch(origin + "/api" + path, {
+      method, headers, body: JSON.stringify(body), signal, cache: "no-store", redirect: "error",
+    });
+    const raw = await response.text();
+    let result: unknown;
+    try { result = JSON.parse(raw); } catch { if (response.ok) malformed(); }
+    if (!response.ok) {
+      const err = object(result) ? result : {};
+      const code = typeof err.code === "string" && /^[A-Z0-9_]{2,80}$/.test(err.code) ? err.code : "ADMIN_HTTP";
+      const detail = response.status < 500 && typeof err.message === "string" && code !== "ADMIN_HTTP"
+        ? err.message.slice(0, 240) : undefined;
+      const id = typeof err.requestId === "string" && /^[\w-]{1,80}$/.test(err.requestId) ? err.requestId : undefined;
+      const retry = Number(response.headers.get("Retry-After"));
+      throw new ApiError(response.status, code, detail, id, Number.isSafeInteger(retry) && retry > 0 ? retry : undefined);
+    }
+    if (!object(result) || !Object.hasOwn(result, "data") || result.code) malformed();
+    return { ...result, data: result.data, httpStatus: response.status };
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw signal.aborted ? new ApiError(504, "ADMIN_TIMEOUT") : new ApiError(502, "ADMIN_NETWORK");
+  }
+}

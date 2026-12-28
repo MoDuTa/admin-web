@@ -17,7 +17,7 @@ for (const extension of ['.ts', '.tsx']) require.extensions[extension] = (module
 require.extensions['.css'] = module => { module.exports = new Proxy({}, { get: (_, key) => key === '__esModule' ? false : String(key) }); };
 const load = Module._load;
 Module._load = function (name, ...args) {
-  if (name === 'next/navigation') return { useRouter: () => ({ push() {} }), usePathname: () => '/platform' };
+  if (name === 'next/navigation') return { redirect: path => { throw Error('redirect:' + path); }, notFound: () => { throw Error('not found'); }, useRouter: () => ({ push() {} }), usePathname: () => '/platform' };
   return load.call(this, name, ...args);
 };
 const { createElement } = require('react');
@@ -36,10 +36,34 @@ const expectedResponseSeries = {
   },
 };
 
-// Render the actual App Router exports as well as the component below: an unused
-// new component can pass all fixture checks while the URL still serves the old UI.
-test('/platform 실제 라우트: 정식 운영 개요 컴포넌트와 첫 줄 카드 연결', () => {
-  const page = require('../src/app/(operations)/platform/page.tsx').default();
+// Resolve the actual App Router page and its async guard before checking the
+// component, screen identity and markup. Only the session lookup is stubbed.
+const { Screen } = require('../src/components/live/Screen.tsx');
+const { menusFor } = require('../src/lib/admin/navigation.ts');
+const auth = require('../src/lib/admin/page.ts');
+const rootProfile = { roleCode: 'ROOT', tenantId: null, sessionType: 'NORMAL', context: 'qa' };
+
+function environment(t, preview) {
+  const previous = process.env;
+  t.after(() => { process.env = previous; });
+  process.env = { ...previous, ADMIN_WEB_LOCAL_MODE: 'true', ADMIN_PLATFORM_PREVIEW: String(preview),
+    MODUTA_GATEWAY_URL: 'http://127.0.0.1:8080', ADMIN_WEB_ORIGIN: 'http://localhost:3000' };
+}
+
+async function route(slug, search = {}) {
+  const page = slug ? await require('../src/app/(operations)/platform/[screen]/page.tsx').default({
+    params: Promise.resolve({ screen: slug }), searchParams: Promise.resolve(search),
+  }) : require('../src/app/(operations)/platform/page.tsx').default();
+  assert.equal(page.type, Screen);
+  assert.equal(page.props.path, slug ? '/platform/' + slug : '/platform');
+  return page.type(page.props);
+}
+
+test('/platform 실제 라우트: 정식 운영 개요 컴포넌트와 첫 줄 카드 연결', async t => {
+  environment(t, true);
+  const guard = t.mock.method(auth, 'requireProfile', async () => rootProfile);
+  const page = await route();
+  assert.equal(guard.mock.callCount(), 1);
   assert.equal(page.type, PlatformWorkspace);
   assert.equal(page.props.screenId, '308:7134');
   const html = renderToStaticMarkup(page);
@@ -47,13 +71,90 @@ test('/platform 실제 라우트: 정식 운영 개요 컴포넌트와 첫 줄 �
   assert.match(html, /aria-label="현재 장애"/);
   assert.match(html, /aria-label="도시별 헬스체크"/);
   assert.doesNotMatch(html, /서비스 모니터링|결제 성능/);
+  assert.ok(html.indexOf('aria-label="현재 장애"') < html.indexOf('aria-label="도시별 헬스체크"'));
+  assert.match(html, /href="\/platform\/uptime"/);
 });
-test('/platform/uptime 실제 라우트: 정식 운영시간과 밝은 차트 컴포넌트 연결', async () => {
-  const page = await require('../src/app/(operations)/platform/[screen]/page.tsx').default({
-    params: Promise.resolve({ screen: 'uptime' }), searchParams: Promise.resolve({}),
-  });
+test('/platform/uptime 실제 라우트: 정식 운영시간과 밝은 차트 컴포넌트 연결', async t => {
+  environment(t, true);
+  const guard = t.mock.method(auth, 'requireProfile', async () => rootProfile);
+  const page = await route('uptime');
+  assert.equal(guard.mock.callCount(), 1);
   assert.equal(page.type, PlatformWorkspace);
   assert.equal(page.props.screenId, '308:7486');
+  const html = renderToStaticMarkup(page);
+  assert.match(html, /<h1>지자체별 운영시간<\/h1>/);
+  assert.match(html, /aria-label="일별 장애시간"/);
+  assert.match(html, /data-chart="일별 장애시간"/);
+  assert.doesNotMatch(html, /data-dark="true"|#51e0ad|#0b211b/);
+});
+
+test('기본 및 배포 환경에서는 카드와 화면 ID만 유지하고 가짜 장애와 집계 수치를 숨김', async t => {
+  environment(t, false);
+  t.mock.method(auth, 'requireProfile', async () => rootProfile);
+  for (const deployment of [false, true]) {
+    if (deployment) Object.assign(process.env, { ADMIN_PLATFORM_PREVIEW: 'true',
+      MODUTA_GATEWAY_URL: 'http://gateway.central:8080', ADMIN_WEB_LOCAL_MODE: 'false' });
+    const home = renderToStaticMarkup(await route());
+    const uptime = renderToStaticMarkup(await route('uptime', { preview: 'true' }));
+    assert.match(home, /data-screen="308:7134"/);
+    assert.match(home, /<h1>운영 개요<\/h1>/);
+    assert.match(home, /aria-label="현재 장애"/);
+    assert.match(home, /aria-label="도시별 헬스체크"/);
+    assert.match(uptime, /data-screen="308:7486"/);
+    assert.match(uptime, /<h1>지자체별 운영시간<\/h1>/);
+    assert.match(uptime, /aria-label="일별 장애시간"/);
+    for (const html of [home, uptime]) {
+      assert.match(html, /연동 준비 중/);
+      assert.doesNotMatch(html, /시연 데이터|INC-1207|42\.6 RPS|99\.79%|data-chart=|data-series=/);
+    }
+  }
+});
+
+test('프리뷰에서도 미인증 및 다른 기관·운영 담당자의 상세 화면 직접 접근을 거절', async t => {
+  environment(t, true);
+  let identity;
+  t.mock.method(auth, 'requireProfile', async () => {
+    if (!identity) throw new Error('login required');
+    return identity;
+  });
+  for (const slug of [undefined, 'uptime']) await assert.rejects(route(slug), /login required/);
+  for (const roleCode of ['CENTRAL_MASTER', 'CENTRAL_GENERAL', 'TENANT_MASTER', 'TENANT_GENERAL']) {
+    identity = { ...rootProfile, roleCode };
+    for (const slug of [undefined, 'uptime']) await assert.rejects(route(slug), /redirect:/);
+  }
+  for (const roleCode of ['ACCOUNT_OPERATOR', 'BILLING_OPERATOR']) {
+    identity = { ...rootProfile, roleCode };
+    assert.match(renderToStaticMarkup(await route()), /업무 점검/);
+    assert.doesNotMatch(renderToStaticMarkup(await route()), /시연 데이터|도시별 헬스체크/);
+    await assert.rejects(route('uptime'), /not found/);
+  }
+});
+
+test('ROOT 메뉴의 6개 화면과 지역·기간·서비스 필터가 기존 URL에 연결됨', async t => {
+  environment(t, true);
+  t.mock.method(auth, 'requireProfile', async () => rootProfile);
+  const paths = navigationFor('platform', '/platform').menus.map(menu => menu.href);
+  assert.deepEqual(menusFor(rootProfile).slice(0, 6).map(menu => menu.path), paths);
+  for (const path of paths) {
+    const item = await route(path.split('/')[2], { range: '60', service: 'payment', region: 'daejeon' });
+    assert.equal(item.type, PlatformWorkspace);
+    // The overview has a fixed time window. Only the detail pages accept filters.
+    assert.deepEqual(item.props.query, path === '/platform' ?
+      { range: '15', service: 'all', region: 'all' } :
+      { range: '60', service: 'payment', region: 'daejeon' });
+  }
+  await assert.rejects(route('unknown'), /not found/);
+});
+test('기존 목업 운영 개요 카드 렌더링', () => {
+  const page = createElement(PlatformWorkspace, { screenId: '308:7134', query: platformQuery({}) });
+  const html = renderToStaticMarkup(page);
+  assert.match(html, /<h1>운영 개요<\/h1>/);
+  assert.match(html, /aria-label="현재 장애"/);
+  assert.match(html, /aria-label="도시별 헬스체크"/);
+  assert.doesNotMatch(html, /서비스 모니터링|결제 성능/);
+});
+test('기존 목업 운영시간 차트 렌더링', () => {
+  const page = createElement(PlatformWorkspace, { screenId: '308:7486', query: platformQuery({}) });
   const html = renderToStaticMarkup(page);
   assert.match(html, /<h1>지자체별 운영시간<\/h1>/);
   assert.match(html, /aria-label="일별 장애시간"/);

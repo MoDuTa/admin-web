@@ -203,7 +203,7 @@
 .auth-secondary .auth-mail-return { margin-top: 43px; }
 .auth-secondary .auth-complete-return { margin-top: 40px; }
 
-.auth-password .auth-secondary-side { padding-top: max(60px, calc(50svh - 236px)); }
+.auth-password .auth-secondary-side { padding-top: max(60px, calc(50svh - 320px)); }
 .auth-password h1 { min-height: 68px; font-size: 40px; line-height: 58px; }
 .auth-password .auth-desc { min-height: 48px; margin-top: 3px; font-size: 20px; line-height: 29px; }
 .auth-password .auth-field { margin-top: 25px; }

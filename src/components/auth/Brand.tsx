@@ -1,6 +1,6 @@
 import Image from "next/image";
 import type { ReactNode } from "react";
-import { accounts, type MockAccount } from "@/lib/mock-auth";
+
 
 export function Wordmark() {
   return (
@@ -8,11 +8,6 @@ export function Wordmark() {
       <Image src="/auth/moduta-light.png" width={880} height={560} alt="모두타" priority unoptimized />
     </div>
   );
-}
-
-export function RoleLabel({ account }: { account: MockAccount | null }) {
-  const { role, label } = account ?? accounts[0];
-  return <p className="auth-kicker" data-role={role}>{label}</p>;
 }
 
 const panelImages = {
