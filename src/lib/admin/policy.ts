@@ -184,8 +184,20 @@ export function ruleChange(fields: Record<string, string>, version: Version, rep
   return { rule: { ...rule, monthlyOperatingHours: hours }, directChangeItems: [...items], directChangeMonths: [...months] };
 }
 
+// Both services recalculate which reservations are affected. Terms can clear
+// needsConfirmation once confirmed, even while another conflict remains.
+export function followUpIds(result: Review | undefined, submitted: string[]) {
+  const ids = new Set<string>();
+  for (const row of result?.results ?? []) {
+    if (row.reservationId && (row.needsConfirmation || submitted.includes(row.reservationId)))
+      ids.add(row.reservationId);
+  }
+  return ids;
+}
+
 export function canSave(result: Review, confirmed: string[] = []) {
   return result.isSavable === true && result.conflicts?.length === 0 && result.results.length > 0 &&
+    confirmed.every(id => result.results.some(row => row.reservationId === id)) &&
     result.results.every(row => row.needsConfirmation === false || (!!row.reservationId && confirmed.includes(row.reservationId)));
 }
 
@@ -246,14 +258,16 @@ export function confirmedSave(data: Review, reviewed: Review) {
   return latest === data.lastChangeNo;
 }
 
-export function readProducts(form: FormData, originals: Product[]) {
+// A planned version supplies editor defaults only. When earlier reservations
+// can change the price, POL-14 resolves the timeline without the replaced row.
+export function readProducts(form: FormData, originals: Product[], before: Product[] | null = originals) {
   const columns = Object.fromEntries(["productName", "productType", "price", "rideMinutes", "validityDays", "saleStatus"]
     .map(name => [name, form.getAll(name)]));
   const products = form.getAll("productCode").map((code, i) => {
     const field = (name: string) => String(columns[name][i] ?? "");
     const numeric = (name: string) => field(name).trim() ? Number(field(name)) : NaN;
     const productCode = String(code);
-    const existing = originals.find(p => p.productCode === productCode);
+    const existing = before?.find(p => p.productCode === productCode);
     const price = numeric("price");
     if (existing && field("saleStatus") === "STOPPED" && existing.price !== price)
       throw new Error("판매를 중지할 상품의 가격은 변경할 수 없습니다.");

@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import type { Profile } from "@/lib/admin/access";
 import { call, requestId } from "@/lib/admin/client";
 import {
-  canSave, confirmedSave, localMinute, numbers, policyCommands, readProducts, ruleChange, schedule, statuses, validProducts, validRule,
+  canSave, confirmedSave, followUpIds, localMinute, numbers, policyCommands, readProducts, ruleChange, schedule, statuses, validProducts, validRule,
   type Review, type Rule, type Slot, type Version,
 } from "@/lib/admin/policy";
 import { ProductEditor, Products, ProductTotals } from "./PolicyProducts";
@@ -24,7 +24,7 @@ const reasons: Record<string, string> = {
   REFUND_RULE_MISSING: "판매 상품이 있는 버전에는 환불 기준이 필요합니다.",
   PRODUCT_CODE_DUPLICATE: "상품 코드가 중복됩니다.",
   PRODUCT_COUNT_OUT_OF_RANGE: "운영 중인 지자체는 판매 상품이 1~20개여야 합니다.",
-  PRODUCT_CHANGE_CONFLICT: "상품 변경이 없거나 이전 구성과 충돌합니다. 기존 상품은 삭제 대신 판매를 중지해 주세요.",
+  PRODUCT_CHANGE_CONFLICT: "상품 변경이 없거나 이전 구성과 충돌합니다. 기존 상품은 삭제할 수 없습니다. 판매 중지 가격은 시행 직전 가격과 같아야 합니다.",
 };
 const notices: Record<string, string> = { PUBLISH: "게시", REPLACE: "교체", REMOVE: "내림" };
 const keys = Object.keys(numbers) as (keyof typeof numbers)[];
@@ -100,9 +100,11 @@ function Editor({ profile, group, target, close, refresh }: Props & {
   const preserveTime = group === "policy" && action === "ADD";
   const optionalText = products && immediate;
 
+  const active = followUpIds(checked?.result, checked?.body.followUps.map(row => row.reservationId) ?? []);
+
   async function review(form: FormData) {
     const fields = Object.fromEntries(form) as Record<string, string>;
-    const follows = drafts.map(row => {
+    const follows = drafts.filter(row => active.has(row.reservationId)).map(row => {
       const body = fields["body" + row.reservationId];
       const summary = fields["summary" + row.reservationId];
       const time = fields["time" + row.reservationId];
@@ -126,7 +128,7 @@ function Editor({ profile, group, target, close, refresh }: Props & {
           effectiveAt: schedule(fields.effectiveAt, action === "REGISTER" ? undefined : version?.effectiveAt),
           changeKind: fields.changeKind,
         }),
-        ...(products ? { products: readProducts(form, version!.products!) } :
+        ...(products ? { products: readProducts(form, version!.products!, immediate ? base!.products! : null) } :
           group === "policy" && version && ruleChange(fields, version, action === "REPLACE")),
       }), followUps: follows,
     };
@@ -135,9 +137,8 @@ function Editor({ profile, group, target, close, refresh }: Props & {
         data.conflicts.some(c => !c?.conflictType) || typeof data.isSavable !== "boolean" ||
         data.lastChangeNo !== (base?.lastChangeNo ?? 0))
       throw new Error("검토 응답을 확인할 수 없습니다. 최신 버전을 다시 조회해 주세요.");
-    // A reviewed follow-up may no longer need confirmation while another conflict remains.
-    const submitted = new Set(follows.map(row => row.reservationId));
-    const required = data.results.filter(row => row.needsConfirmation && !submitted.has(row.reservationId ?? ""));
+    const known = new Set(drafts.map(row => row.reservationId));
+    const required = data.results.filter(row => row.needsConfirmation && !known.has(row.reservationId ?? ""));
     const additions = await Promise.all(required.map(async row => {
       if (!row.reservationId) throw new Error("후속 예약 번호가 누락됐습니다.");
       let source = row;
@@ -152,7 +153,7 @@ function Editor({ profile, group, target, close, refresh }: Props & {
       if (!source.body) throw new Error("후속 예약의 원문을 확인할 수 없습니다.");
       return { reservationId: row.reservationId, body: source.body, summary: source.summary };
     }));
-    setDrafts([...follows, ...additions]);
+    setDrafts([...drafts, ...additions]);
     setChecked({ result: data, body, key: requestId() });
   }
 
@@ -173,12 +174,15 @@ function Editor({ profile, group, target, close, refresh }: Props & {
       void run(() => checked && !editable ? save(checked) : review(form));
     }}>
       <fieldset disabled={pending || !editable} className="grid gap-3">
+        {/* Re-evaluate the direct request alone when its inputs change. Keep
+            the keyed draft controls mounted, outside this change handler. */}
+        <div className="contents" onChange={() => { if (drafts.length) setChecked(undefined); }}>
         {cancel ? <p>예약한 {version?.summary} 버전을 취소합니다.{group === "policy" && " 같은 시각의 정책과 이용권 변경도 함께 취소됩니다."}</p> : <>
           {group === "policy" && action === "REGISTER" && <label>
             <span><input type="checkbox" checked={immediate} onChange={e => setImmediate(e.target.checked)}/>
               {products ? " 즉시 시행으로 검토" : " 운영 준비 중인 지자체에 즉시 시행"}</span>
           </label>}
-          {products && <p className="muted">신규 상품 추가와 판매 중지는 즉시 시행할 수 있습니다. 운영 중인 상품의 가격이나 조건 변경은 예약이 필요합니다.</p>}
+          {products && <p className="muted">신규 상품 추가와 판매 중지는 즉시 시행할 수 있습니다. 판매 중지 시 선행 예약까지 반영한 시행 직전 가격을 입력해 주세요.</p>}
           {!immediate && <div className="fields">
             <label>시행 시각 (한국 시간)<input name="effectiveAt" type="datetime-local" required readOnly={preserveTime}
               defaultValue={action !== "REGISTER" && version ? localMinute(version.effectiveAt) : undefined}/></label>
@@ -194,7 +198,13 @@ function Editor({ profile, group, target, close, refresh }: Props & {
             <textarea rows={6} name="body" defaultValue={append || optionalText ? "" : version?.body} required={!optionalText}/>
           </label>
         </>}
-        {drafts.map(row => <div key={row.reservationId} className="grid gap-2">
+        </div>
+        {drafts.length > active.size && <p className="muted">{checked
+          ? "현재 검토 대상에서 제외된 초안은 보내지 않습니다. 다시 대상이 되면 입력한 내용을 복원합니다."
+          : "변경 검토를 눌러 후속 예약 대상을 다시 확인하세요. 입력한 초안은 유지됩니다."}</p>}
+        {drafts.map(row => <fieldset key={row.reservationId} hidden={!active.has(row.reservationId)}
+          disabled={!active.has(row.reservationId)}>
+          <div className="grid gap-2">
           <h3>후속 예약 검토 · {date(checked?.result.results.find(r => r.reservationId === row.reservationId)?.effectiveAt)}</h3>
           <label>요약<input name={"summary" + row.reservationId} defaultValue={row.summary}/></label>
           <label>원문<textarea required name={"body" + row.reservationId} defaultValue={row.body}/></label>
@@ -202,12 +212,15 @@ function Editor({ profile, group, target, close, refresh }: Props & {
             defaultValue={row.effectiveAt ? localMinute(row.effectiveAt) : ""}/></label>
           <label>변경 구분 조정<select name={"kind" + row.reservationId} defaultValue={row.changeKind ?? ""}><option value="">유지</option>
             <option value="GENERAL">일반</option><option value="ADVERSE">불리한 변경</option></select></label>
-          <label><span><input required type="checkbox"/> 후속 예약과 원문을 대조했습니다.</span></label>
-        </div>)}
+          <label><span><input key={String(active.has(row.reservationId))} required type="checkbox"/> 후속 예약과 원문을 대조했습니다.</span></label>
+          </div>
+        </fieldset>)}
       </fieldset>
       {result && <>
         <h3>{saved ? "저장 결과" : "검토 결과"}</h3>
         {result.conflicts?.map((row,i) => <p key={i} role="alert">{reasons[row.conflictType] ?? row.conflictType}</p>)}
+        {result.conflicts?.some(c => c.conflictType === "FOLLOW_UP_UNCONFIRMED") &&
+          <p className="muted">표시된 후속 예약의 원문과 시행 시각을 대조한 뒤 다시 검토하세요. 대상에서 빠진 초안은 다음 검토에서 제외됩니다.</p>}
         {!cancel && result.isImmediate !== immediate && <p role="alert">{result.isImmediate
           ? "즉시 시행으로 바꾸어 검토해 주세요." : "시행 시각과 변경 구분을 지정해 검토해 주세요."}</p>}
         {result.results.map((row,i) => <section className="grid gap-2" key={i}>
@@ -222,7 +235,8 @@ function Editor({ profile, group, target, close, refresh }: Props & {
       {saved ? <p role="status">저장 결과를 확인했습니다. 변경 순서 {saved.lastChangeNo}</p> :
         <div className="toolbar">
           <button className="primary" disabled={pending}>{editable ? "변경 검토" : "검토 내용 저장"}</button>
-          {checked && <button type="button" disabled={pending} onClick={() => { setChecked(undefined); setDrafts([]); }}>검토 초기화</button>}
+          {!editable && drafts.length > 0 && <button type="button" disabled={pending} onClick={() => setChecked(undefined)}>검토 내용 수정</button>}
+          {(checked || drafts.length > 0) && <button type="button" disabled={pending} onClick={() => { setChecked(undefined); setDrafts([]); }}>검토 초기화</button>}
         </div>}
     </form>
   </Dialog>;

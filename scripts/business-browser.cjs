@@ -2,6 +2,9 @@
 // Only used by admin-browser.cjs against the loopback Gateway.
 const assert = require("node:assert/strict");
 const { setTimeout: sleep } = require("node:timers/promises");
+const { handlePrice, checkPrice } = require("./price-browser.cjs");
+const { handleTarget, checkTarget } = require("./target-browser.cjs");
+const { handleIndependent, checkIndependent } = require("./independent-browser.cjs");
 const { handleTenant, checkTenants } = require("./tenant-browser.cjs");
 
 const stamp = "2026-12-23T00:00:00Z";
@@ -172,6 +175,15 @@ function handlePolicy({ req, url, actor, body, send }) {
   const data = {documentType:local ? "LOCAL":"TERMS",tenantId,isImmediate:!body.effectiveAt};
   if (review) {
     assert.equal(req.headers["idempotency-key"],undefined);
+    if (body.summary === "후속 범위 확인") {
+      // The pending version is out of scope after moving the direct change past it.
+      const applies = Date.parse(body.effectiveAt) < Date.now()+60*86400000;
+      const conflicts = [];
+      if (applies !== !!follow) conflicts.push({conflictType:"FOLLOW_UP_UNCONFIRMED",reservationId:id(20)});
+      const results = applies ? [result,{...later,body:"후속 예약 원문",summary:"기존 예약"}] : [result];
+      send({data:{...data,lastChangeNo:1,isSavable:!conflicts.length,conflicts,results}});
+      return true;
+    }
     // A mismatch in the effective time must require another review before saving.
     if (kind === "policy" && !reviews.has(kind)) data.isImmediate = false;
     const conflicts = [];
@@ -217,7 +229,7 @@ async function handleBusiness(args) {
   assert.ok(!actor.ended);
   assert.equal(req.headers.cookie, undefined);
   assert.equal(req.headers["x-tenant-id"], undefined);
-  const accepted = await handleTenant(args) || await handleAccounts(args) || handlePolicy(args);
+  const accepted = await handleIndependent(args) || await handleTarget(args) || await handlePrice(args) || await handleTenant(args) || await handleAccounts(args) || handlePolicy(args);
   assert.ok(accepted, "Unexpected business request " + req.method + " " + url.pathname);
   return true;
 }
@@ -406,6 +418,52 @@ async function checkAccountRecovery({browser,origin,errors,watchPage,workspaceLo
   }
 }
 
+async function checkFollowScope(page, kind) {
+  const size = page.viewportSize();
+  await click(page,"새 버전 등록");
+  const form = dialog(page);
+  const field = key => form.locator('[name="'+key+'"]');
+  const when = days => new Date(Date.now()+days*86400000).toISOString().slice(0,10)+"T09:00";
+  const first = when(45), after = when(75), adjusted = when(62);
+  if (kind === "policy") await field("unitFee").fill("200");
+  await field("summary").fill("후속 범위 확인");
+  await field("body").fill("시행일 조정");
+  const inspect = async (value, expected) => {
+    await field("effectiveAt").fill(value);
+    const sent = page.waitForRequest(r=>r.url().endsWith("/internal/admin/run") &&
+      r.postDataJSON()?.command === kind+"Review");
+    await click(form,"변경 검토");
+    assert.deepEqual((await sent).postDataJSON().body.followUps,expected);
+  };
+  const draft = field("body"+id(20));
+  const time = field("time"+id(20));
+  const confirm = form.getByLabel(/후속 예약과 원문/);
+  await inspect(first,[]);
+  await draft.fill("기억할 초안");
+  await time.fill(adjusted);
+  for (const viewport of [size,{width:390,height:844}]) {
+    await page.setViewportSize(viewport);
+    await confirm.check();
+    await inspect(after,[]);
+    await button(form,"검토 내용 저장").waitFor();
+    assert.ok(await draft.isHidden());
+    await form.getByText(/현재 검토 대상에서 제외된 초안/).waitFor();
+    await checkLayout(page);
+    await click(form,"검토 내용 수정");
+    await inspect(first,[]);
+    await draft.waitFor();
+    assert.equal(await draft.inputValue(),"기억할 초안");
+    assert.equal(await time.inputValue(),adjusted);
+    assert.ok(!await confirm.isChecked());
+  }
+  await confirm.check();
+  await inspect(first,[{reservationId:id(20),body:"기억할 초안",summary:"기존 예약",effectiveAt:adjusted+":00+09:00"}]);
+  await button(form,"검토 내용 저장").waitFor();
+  await click(form,"닫기");
+  await page.setViewportSize(size);
+  console.log("PASS "+kind+" / desktop and 390px / excluded draft omitted, restored and reconfirmed");
+}
+
 async function checkDocument(page, kind) {
   const terms = kind === "terms";
   const product = kind === "product";
@@ -423,6 +481,7 @@ async function checkDocument(page, kind) {
       await dialog(page).locator('[name="'+field+'"]').fill(value);
     }
   } else {
+    await checkFollowScope(page, kind);
     await click(page,"새 버전 등록");
     if (terms) {
       const future = new Date(Date.now() + 45 * 86400000);
@@ -547,6 +606,9 @@ async function checkBusiness(options) {
     }
   }
   await checkAccountRecovery(options);
+  await checkPrice(options);
+  await checkTarget(options);
+  await checkIndependent(options);
   await checkTenants(options);
   console.log("PASS seven business roles / restricted writes / mobile and desktop");
 }

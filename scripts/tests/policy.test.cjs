@@ -225,3 +225,77 @@ test("즉시 시행 신규 버전의 서버 시각은 달라질 수 있고 후�
   assert.equal(confirmedSave({...saved,results:[created,{...unchanged,effectiveAt:created.effectiveAt}]},review),false);
   assert.equal(confirmedSave({...saved,results:[{...created,reservationId:reservation},unchanged]},review),false);
 });
+
+const { followUpIds } = require("../../src/lib/admin/policy.ts");
+
+test("시행일이 바뀌면 초안은 유지하되 새 검토에서 선택된 예약만 다시 전송한다",()=>{
+  const drafts = [{reservationId:reservation,body:"15일 초안",effectiveAt:"2027-02-18T12:00:00+09:00"},
+    {reservationId:number(2),body:"25일 초안"}];
+  const later = drafts.map(row=>({...row,needsConfirmation:true}));
+  const selected = review => {
+    const active = followUpIds(review,[]);
+    return drafts.filter(row=>active.has(row.reservationId));
+  };
+  for (const documentType of ["TERMS","LOCAL"]) {
+    assert.deepEqual(selected({documentType,results:later}),drafts);
+    assert.deepEqual(selected(undefined),[]);
+    assert.deepEqual(selected({documentType,results:[later[1]]}),[drafts[1]]);
+    assert.deepEqual(selected({documentType,results:later}),drafts);
+    assert.equal(drafts[0].effectiveAt,"2027-02-18T12:00:00+09:00");
+  }
+});
+
+test("고지 기간 충돌이 남은 기확인 예약은 유지하고 검토 대상에서 빠진 예약은 제외한다",()=>{
+  const conflicts=[{conflictType:"NOTICE_PERIOD_SHORT",reservationId:reservation},
+    {conflictType:"FOLLOW_UP_UNCONFIRMED",reservationId:number(2)}];
+  const sent=[reservation,number(2)];
+  const review={...reviewed,isSavable:false,conflicts};
+  assert.deepEqual([...followUpIds(review,sent)],[reservation]);
+  assert.equal(canSave(review,sent),false);
+  assert.equal(canSave({...review,isSavable:true,conflicts:[]},sent),false);
+  assert.equal(canSave({...review,isSavable:true,conflicts:[]},[reservation]),true);
+});
+
+test("운영 정책의 후속 시각 조정 충돌은 확인 대상을 유지하고 저장은 막는다",()=>{
+  const review={documentType:"LOCAL",conflicts:[{conflictType:"FOLLOW_UP_UNCONFIRMED",reservationId:reservation}],
+    isSavable:false,results:[{...replacement,needsConfirmation:true}]};
+  assert.deepEqual([...followUpIds(review,[reservation])],[reservation]);
+  assert.equal(canSave(review,[reservation]),false);
+});
+
+function productForm(price, saleStatus="STOPPED") {
+  const form = new FormData();
+  for (const [name,value] of Object.entries({...pass,price,saleStatus})) form.append(name, String(value));
+  return form;
+}
+
+test("POL-14 인상 예약을 판매 중지로 교체할 때 인상가 1,500원을 시행 직전 가격으로 쓰지 않는다",()=>{
+  const active=[{...pass,price:1000}], planned=[{...pass,price:1500}];
+  const replacement=readProducts(productForm(1000),planned,null);
+  assert.equal(replacement[0].price,1000);
+  assert.deepEqual(readProducts(productForm(1000),planned,active),replacement);
+  assert.throws(()=>readProducts(productForm(1500),planned,active),/판매를 중지/);
+  const body={...base,...at,action:"REPLACE",targetReservationId:reservation,summary:"판매 중지",body:"본문",products:replacement};
+  assert.deepEqual(request("productReview",local,{body}).body,request("productSave",local,{key,body}).body);
+});
+
+test("POL-14 선행 예약이 여럿이면 현재가·선택한 예약가로 차단하지 않고 검토 충돌 시 저장을 막는다",()=>{
+  const planned=[{...pass,price:1500}];
+  for (const price of [1000,1200,1400,1500]) {
+    const submitted=readProducts(productForm(price),planned,null);
+    assert.equal(submitted[0].price,price);
+  }
+  assert.equal(canSave({isSavable:false,conflicts:[{conflictType:"PRODUCT_CHANGE_CONFLICT"}],results:[]}),false);
+});
+
+test("POL-14 판매 중인 상품의 신규 인상 예약과 기존 인상 예약 교체를 구분한다",()=>{
+  for (const [action,price] of [["REGISTER",1500],["REPLACE",1200]]) {
+    const rows=readProducts(productForm(price,"SELLING"),[{...pass,price:1000}],null);
+    const body={...base,...at,action,summary:"인상",body:"본문",products:rows,
+      ...(action==="REPLACE" && {targetReservationId:reservation})};
+    const review=request("productReview",local,{body});
+    assert.equal(review.body.products[0].price,price);
+    assert.equal(review.body.targetReservationId,action==="REPLACE"?reservation:undefined);
+    assert.deepEqual(request("productSave",local,{key,body}).body,review.body);
+  }
+});
