@@ -84,7 +84,8 @@ const detail = { ...report, bikeNo:"002-000025", rentalId:"002-0193d4e7-1da0-7fa
   receivedAt:stamp, elapsedMinutes:11, hasReply:false, isLongPending:false, finalDecision:null };
 const correction = { decision:"CORRECTION", version:11, handlingMethod:"RETURN_CORRECTION", returnStationId:stationId };
 const accepted = { reportId, version:13, decisionId:"0193d4e7-1da0-7fa4-a501-f4c7b1632005",
-  decidedAt:stamp, decisionStatus:"ACCEPTED", finalDecision:"CORRECTION", status:"CLOSED", rentalResult:"FIXED" };
+  decidedAt:stamp, decisionStatus:"ACCEPTED", finalDecision:"CORRECTION", status:"CLOSED", rentalResult:"FIXED",
+  resultDetail:{rental:{rentalId:detail.rentalId,status:"ENDED",returnStationId:stationId}} };
 const result = (status,data) => reportOutcome(detail, correction, status, data, "002");
 
 test("RPT-04~12 아홉 명령은 내부 API가 없고 비대상 역할과 제한 세션을 차단", () => {
@@ -150,7 +151,7 @@ test("RPT-06·10 HTTP 200 수락은 보정 완료와 정정 접수를 구분하�
 });
 
 test("RPT-06·10 HTTP 200 거절 사유와 202 결정 이력 확인 중인 신고 재결정 차단", () => {
-  const pending = {...accepted,decisionStatus:"PENDING",finalDecision:null,status:"IN_PROGRESS",rentalResult:null};
+  const pending = {...accepted,decisionStatus:"PENDING",finalDecision:null,status:"IN_PROGRESS",rentalResult:null,resultDetail:null};
   assert.equal(result(202,pending).pendingId,accepted.decisionId);
   assert.equal(result(202,pending).warning,true);
   assert.throws(()=>result(200,pending));
@@ -200,7 +201,7 @@ test("RPT-06·10 같은 지역이라도 요청과 다른 대여소의 반납 보
 test("RPT-06·10 즉시 처리한 문의 결정의 시민 공개 답변은 제출 내용과 대조", () => {
   const inquiry = {...detail,reportType:"INQUIRY",subType:null,rentalId:null};
   const body = {version:11,decision:"ANSWERED",publicReply:"신고를 처리했습니다."};
-  const response = {...accepted,finalDecision:"ANSWERED",rentalResult:null,publicReply:body.publicReply,repliedAt:stamp};
+  const response = {...accepted,finalDecision:"ANSWERED",rentalResult:null,resultDetail:null,publicReply:body.publicReply,repliedAt:stamp};
   assert.equal(reportOutcome(inquiry,body,200,response,"002").warning,false);
   for (const patch of [{publicReply:"이전 답변"},{publicReply:null},{publicReply:undefined},{repliedAt:null}])
     assert.throws(()=>reportOutcome(inquiry,body,200,{...response,...patch},"002"));
@@ -224,14 +225,14 @@ test("RPT-05·09 결정 전 신고 내용과 도난 보류, 현장 확인 위치
 
 test("RPT-05·09 처리 직후 오래된 상세·결정 이력 누락과 상태 불일치를 구분", () => {
   const receipt = result(200,accepted).receipt;
-  const decision = {...accepted,decision:"CORRECTION"};
+  const decision = {...accepted,decision:"CORRECTION",handlingMethod:"RETURN_CORRECTION",returnStationId:stationId};
   const updated = {...detail,version:13,decisions:[decision]};
   assert.equal(reflectsReceipt(updated,receipt),true);
   for (const patch of [{version:12},{decisions:[]},{decisions:[{...decision,decisionId:reportId}]},
     {decisions:[{...decision,decisionStatus:"REJECTED"}]}])
     assert.equal(reflectsReceipt({...updated,...patch},receipt),false);
   assert.equal(validDetail({...updated,decisions:[decision,decision]},reportId,"002"),false);
-  const pending = {...accepted,decisionStatus:"PENDING",finalDecision:null,status:"IN_PROGRESS",rentalResult:null};
+  const pending = {...accepted,decisionStatus:"PENDING",finalDecision:null,status:"IN_PROGRESS",rentalResult:null,resultDetail:null};
   const waiting = result(202,pending).receipt;
   assert.equal(reflectsReceipt(detail,waiting),false);
   for (const decisionStatus of ["PENDING","ACCEPTED","REJECTED"])
@@ -254,4 +255,104 @@ test("RPT-04·08 중복 신고와 검색 조건에 맞지 않는 결과 차단, 
   for (const patch of [{status:"CLOSED"},{reportType:"BREAKDOWN",subType:"OTHER"},{bikeNo:"002-000026"},
     {isLongPending:false},{receivedAt:"2026-12-19T14:59:59.999999Z"},{receivedAt:"2026-12-20T15:00:00Z"}])
     assert.equal(valid([{...row,...patch}]),false);
+});
+
+const pendingDecision = {
+  reportId, version:12, decisionId:accepted.decisionId, decidedAt:stamp,
+  status:"IN_PROGRESS", finalDecision:null, decisionStatus:"PENDING", rentalResult:null,
+};
+const otherStation = "002-"+reportId;
+function correctionHistory(historyStation, resultStation) {
+  return { ...detail, version:13, status:"CLOSED", finalDecision:"CORRECTION", decisions:[{
+    decisionId:accepted.decisionId, decision:"CORRECTION", decisionStatus:"ACCEPTED", decidedAt:stamp,
+    handlingMethod:"RETURN_CORRECTION", returnStationId:historyStation, rentalResult:"FIXED",
+    resultDetail:{rental:{status:"ENDED",rentalId:detail.rentalId,returnStationId:resultStation}},
+  }] };
+}
+
+test("RPT-06·10 반납 보정 202 이후 최초 반납처와 일치하는 결정만 확인", () => {
+  const receipt = result(202,pendingDecision).receipt;
+  const settled = correctionHistory(stationId, stationId);
+  assert.ok(validDetail(settled,reportId,"002"));
+  assert.ok(reflectsReceipt(settled,receipt));
+  assert.equal(receipt.returnStationId,stationId);
+  assert.equal(receipt.reportId,reportId);
+  assert.equal(receipt.decisionId,accepted.decisionId);
+  assert.equal(receipt.handlingMethod,correction.handlingMethod);
+});
+
+test("RPT-05·09 같은 결정 번호라도 이력과 결과가 모두 다른 반납처면 최초 요청과 불일치", () => {
+  const changed = correctionHistory(otherStation,otherStation);
+  assert.ok(validDetail(changed,reportId,"002"));
+  assert.equal(reflectsReceipt(changed,result(202,pendingDecision).receipt),false);
+  assert.equal(reflectsReceipt(changed,result(200,accepted).receipt),false);
+});
+
+test("RPT-05·09 반납처 이력과 수락 결과의 불일치·누락은 완료 처리 금지", () => {
+  const receipt = result(202,pendingDecision).receipt;
+  for (const [history,outcome] of [[stationId,otherStation],[otherStation,stationId],[null,stationId],
+    [stationId,null],[undefined,stationId],[stationId,undefined],[null,null]]) {
+    const changed = correctionHistory(history,outcome);
+    assert.equal(validDetail(changed,reportId,"002"),false);
+    assert.equal(reflectsReceipt(changed,receipt),false);
+  }
+  const absent = correctionHistory(stationId,stationId);
+  absent.decisions[0].resultDetail = null;
+  assert.equal(validDetail(absent,reportId,"002"),false);
+  assert.equal(reflectsReceipt(absent,receipt),false);
+});
+
+test("RPT-05·09 반납처가 같아도 신고·결정·유형·처리 방식이 다르면 재확인", () => {
+  const receipt = result(202,pendingDecision).receipt;
+  const settled = correctionHistory(stationId,stationId);
+  assert.equal(reflectsReceipt({...settled,reportId:accepted.decisionId},receipt),false);
+  for (const patch of [{decisionId:reportId},{decision:"SITE_CHECK"},{handlingMethod:"END_NO_CHARGE"},{handlingMethod:null}])
+    assert.equal(reflectsReceipt({...settled,decisions:[{...settled.decisions[0],...patch}]},receipt),false);
+});
+
+test("RPT-05·09 대기 중 대여 결과는 없어도 요청 이력의 반납처는 일치해야 함", () => {
+  const receipt = result(202,pendingDecision).receipt;
+  const waiting = { ...detail, ...pendingDecision, decisions:[{...pendingDecision, ...correction, resultDetail:null}] };
+  assert.ok(validDetail(waiting,reportId,"002"));
+  assert.ok(reflectsReceipt(waiting,receipt));
+  assert.deepEqual(optionsFor(waiting),[]);
+  for (const returnStationId of [otherStation, null])
+    assert.equal(reflectsReceipt({...waiting,decisions:[{...waiting.decisions[0],returnStationId}]},receipt),false);
+});
+
+test("RPT-05·09 보정 거절은 대여의 기존 반납처가 달라도 사유와 새 결정 가능 상태를 유지", () => {
+  const settled = correctionHistory(stationId,otherStation);
+  const rejected = {...settled.decisions[0],decisionStatus:"REJECTED",rentalResult:"REJECTED",rejectCode:"ALREADY_RESOLVED"};
+  const next = {...settled,status:"RECEIVED",finalDecision:null,decisions:[rejected]};
+  assert.ok(validDetail(next,reportId,"002"));
+  assert.ok(reflectsReceipt(next,result(202,pendingDecision).receipt));
+  assert.ok(reflectsReceipt(next,result(200,{...next,...rejected}).receipt));
+  assert.ok(optionsFor(next).includes("CORRECTION"));
+});
+
+test("RPT-06·10 반납처 확인이 불가능한 즉시 수락은 보정 완료로 안내하지 않음", () => {
+  for (const resultDetail of [null,{}, {rental:{status:"ENDED",returnStationId:null}}])
+    assert.throws(()=>result(200,{...accepted,resultDetail}),error =>
+      error.receipt?.returnStationId === stationId && !reflectsReceipt(correctionHistory(otherStation,otherStation),error.receipt));
+  const feeOnly = result(200,{...accepted,rentalResult:"FIX_ACCEPTED",resultDetail:{fee:{feeRevision:2}}});
+  assert.equal(feeOnly.warning,true);
+  assert.match(feeOnly.text,/반납 대여소/);
+  assert.doesNotMatch(feeOnly.text,/완료/);
+});
+
+test("RPT-06·10 대기 중 자동 재확인 예상 시각과 수동 조회 안내는 수락·거절 후 제거", () => {
+  const pending = result(202,pendingDecision);
+  assert.match(pending.text,/서버.*자동.*약 20분/);
+  assert.match(pending.text,/상세 새로고침/);
+  assert.doesNotMatch(pending.text,/최대|이내|보장/);
+  const rejected = {...pendingDecision,status:"RECEIVED",decisionStatus:"REJECTED",rentalResult:"REJECTED",rejectCode:"STATION_NOT_FOUND"};
+  for (const response of [accepted,rejected]) assert.doesNotMatch(result(200,response).text,/20분|확인 중/);
+});
+
+test("RPT-05·09 반납 보정 이외의 처리에는 반납 대여소를 요구하지 않음", () => {
+  const body = {version:11,decision:"CORRECTION",handlingMethod:"END_AND_INSPECT"};
+  const receipt = reportOutcome({...detail,...tempLock},body,202,pendingDecision,"002").receipt;
+  const settled = {...detail,...tempLock,version:13,decisions:[{...accepted,...body,returnStationId:null,resultDetail:null}]};
+  assert.ok(validDetail(settled,reportId,"002"));
+  assert.ok(reflectsReceipt(settled,receipt));
 });

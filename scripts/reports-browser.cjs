@@ -93,6 +93,7 @@ function handleReports({req,url,body,send,actor}) {
     assert.equal(body.handlingMethod,"RETURN_CORRECTION");
     const station = tenant+"-"+uuid(20);
     assert.equal(body.returnStationId,station);
+    Object.assign(decision,{handlingMethod:body.handlingMethod,returnStationId:station});
     assert.ok(!("endedAt" in body) && !("feeAmount" in body));
     if (report.unlockTarget === "TEMP_LOCK") {
       assert.equal(body.siteCheckedAt,"2026-12-22T14:00+09:00");
@@ -195,6 +196,8 @@ async function checkReports({browser,origin,errors,watchPage,workspaceLogin}) {
       await dialog.locator('input[name="siteCheckedAt"]').fill("2026-12-22T14:00");
       await submit();
       await dialog.getByText(/처리 결과 확인 중입니다/).waitFor();
+      const pendingMessage = dialog.getByText(/서버.*자동.*약 20분.*상세 새로고침/);
+      await pendingMessage.waitFor();
       await dialog.getByText("이용·반납 보정 · 결과 확인 중").waitFor();
       assert.equal(await dialog.locator('option[value="CORRECTION"]').count(),0);
       await button(dialog,"상세 새로고침").click();
@@ -203,6 +206,48 @@ async function checkReports({browser,origin,errors,watchPage,workspaceLogin}) {
       assert.equal(await dialog.locator('option[value="CORRECTION"]').count(),0);
       assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth+1));
       console.log("PASS reports / OTHER, public reply edit, recheck, correction 200 rejected and accepted, 202 pending / "+role+" / "+width+"px");
+
+      // The reply is a separate write. Its receipt must not replace the pending station.
+      if (name === "town") {
+        await dialog.locator('textarea[name="publicReply"]').fill("대여 결과를 확인 중입니다.");
+        await button(dialog,"공개 답변 저장").click();
+        await dialog.getByText("공개 답변을 저장했습니다.").waitFor();
+        await pendingMessage.waitFor();
+      }
+      const row = state.rows[1];
+      const entry = row.decisions[0];
+      const original = entry.returnStationId;
+      const different = tenant+"-"+uuid(21);
+      Object.assign(row,{version:row.version+1,status:"CLOSED",finalDecision:"CORRECTION"});
+      Object.assign(entry,{decisionStatus:"ACCEPTED",rentalResult:"FIXED",returnStationId:different,
+        resultDetail:{rental:{status:"ENDED",rentalId:row.rentalId,returnStationId:different,endedAt:stamp}}});
+      await button(dialog,"상세 새로고침").click();
+      const mismatch = dialog.getByRole("alert").filter({hasText:/요청한 반납 대여소/});
+      await mismatch.waitFor();
+      assert.equal(await decision.count(),0);
+      assert.equal(await dialog.getByText(/보정이 완료|보정 · 수락/).count(),0);
+      await button(dialog,"닫기").click();
+      await button(page,"기타 고장").click();
+      await dialog.getByText("기타 고장입니다.").waitFor();
+      assert.equal(await mismatch.count(),0);
+      await button(dialog,"닫기").click();
+      await button(page,"잠금 해제 실패").click();
+      await mismatch.waitFor();
+      assert.equal(state.decisions,4);
+      entry.returnStationId = original;
+      if (name === "other") {
+        // Rental may report its original station on rejection.
+        Object.assign(row,{status:"RECEIVED",finalDecision:null});
+        Object.assign(entry,{decisionStatus:"REJECTED",rentalResult:"REJECTED",rejectCode:"ALREADY_RESOLVED"});
+      } else entry.resultDetail.rental.returnStationId = original;
+      await button(dialog,"다시 시도").click();
+      await dialog.getByText(name === "other" ? /이미 처리된 요청입니다.*ALREADY_RESOLVED/ : "이용·반납 보정 · 수락").waitFor();
+      assert.equal(await pendingMessage.count(),0);
+      assert.equal(await mismatch.count(),0);
+      assert.equal(await dialog.locator('option[value="CORRECTION"]').count(),name === "other" ? 1 : 0);
+      assert.equal(state.decisions,4);
+      assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth+1));
+      console.log("PASS reports / pending station mismatch, reopen, manual refresh, "+entry.decisionStatus+" / "+role+" / "+width+"px");
     } finally {
       await context.close();
       work.delete(name);

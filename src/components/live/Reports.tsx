@@ -8,8 +8,8 @@ import { useSearchParams } from "next/navigation";
 import type { Menu } from "@/lib/admin/navigation";
 import { call, RequestError } from "@/lib/admin/client";
 import {
-  correctionMethods, decisions, methods, optionsFor, reportBody, reportOutcome, siteResults, statuses, types,
-  validReportPage, validDetail, sameTarget, reflectsReceipt, rejectReason, type ReportDetail, type ReportRow, type ReportReceipt,
+  correctionMethods, decisions, methods, optionsFor, pendingNotice, reportBody, reportOutcome, siteResults, statuses, types,
+  stationCheckNotice, UnconfirmedCorrection, validReportPage, validDetail, sameTarget, reflectsReceipt, rejectReason, type ReportDetail, type ReportRow, type ReportReceipt,
 } from "@/lib/admin/reports";
 import { date, Dialog, Facts, useMutation, useRead, values } from "./AccountParts";
 
@@ -68,8 +68,9 @@ function DecisionFields({ report, decision }: { report: ReportDetail; decision: 
   </>;
 }
 
-function ReportDialog({ profile, tenantId, reportId, close, updated }: Scope & {
+function ReportDialog({ profile, tenantId, reportId, close, updated, receipt, remember }: Scope & {
   reportId: string; close: () => void; updated: () => void;
+  receipt?: ReportReceipt; remember: (next: ReportReceipt) => void;
 }) {
   const central = profile.roleCode === "CENTRAL_MASTER";
   const prefix = central ? "endedReport" : "report";
@@ -82,14 +83,16 @@ function ReportDialog({ profile, tenantId, reportId, close, updated }: Scope & {
   const [result, setResult] = useState<Result>();
   const [stale, setStale] = useState(false);
   const [notice, setNotice] = useState("");
-  const [receipt, setReceipt] = useState<ReportReceipt>();
   const [hideError, setHideError] = useState(false);
   const reload = () => { setDecision("REPLY"); refresh(); setStale(false); setHideError(true); };
   if (!data || !validDetail(data, reportId, tenantId) || !reflectsReceipt(data, receipt)) {
     return <Dialog title="신고 상세" onClose={close} pending={pending}>
       {notice && <p role="alert">{notice}</p>}
-      {result && <p role={result.warning ? "alert" : "status"}>{result.text}</p>}
-      {feedback ?? <><p role="alert">{unknownResponse}</p><button onClick={reload}>다시 시도</button></>}
+      {feedback && result?.pendingId && <p role="status">{pendingNotice}</p>}
+      {feedback ?? <>
+        <p role="alert">{receipt?.returnStationId ? stationCheckNotice : unknownResponse}</p>
+        <button onClick={reload}>다시 시도</button>
+      </>}
     </Dialog>;
   }
   const awaiting = data.decisions.some(d => d.decisionStatus === "PENDING");
@@ -97,9 +100,9 @@ function ReportDialog({ profile, tenantId, reportId, close, updated }: Scope & {
   const replyOnly = decision === "REPLY";
   const required = replyOnly || decision === "NO_ISSUE" || decision === "ANSWERED";
   return <Dialog title={subtype(data) + " · " + statuses[data.status]} onClose={close} pending={pending}>
-    {result && (!result.pendingId || awaiting) && <p role={result.warning ? "alert" : "status"}>{result.text}</p>}
+    {result && !result.pendingId && <p role={result.warning ? "alert" : "status"}>{result.text}</p>}
     {notice && <p role="alert">{notice}</p>}
-    {awaiting && !result && <p role="status">처리 결과 확인 중입니다. 최신 결정 이력을 다시 확인해 주세요.</p>}
+    {awaiting && <p role="status">{pendingNotice}</p>}
     <Facts items={{ "신고 번호": reportId, "접수 시각": date(data.receivedAt), "자전거": data.bikeNo,
       "신고 위치": data.locationLat != null && data.locationLng != null ? data.locationLat + ", " + data.locationLng : null,
       "잠금 대여소": data.lockedStationId, "도난 보류": data.isTheftHold === true ? "보류 중" : data.isTheftHold === false ? "없음" : null,
@@ -135,7 +138,7 @@ function ReportDialog({ profile, tenantId, reportId, close, updated }: Scope & {
           const { signal } = controller;
           const latest = await call<ReportDetail>(profile, prefix + "Detail", args, signal);
           if (signal.aborted) return;
-          if (latest.httpStatus !== 200 || !sameTarget(data, latest.data, tenantId)) {
+          if (latest.httpStatus !== 200 || !sameTarget(data, latest.data, tenantId) || !reflectsReceipt(latest.data, receipt)) {
             setNotice("신고 내용이나 처리 상태가 변경되어 제출하지 않았습니다. 최신 상세를 확인해 주세요.");
             updated();
             reload();
@@ -146,10 +149,16 @@ function ReportDialog({ profile, tenantId, reportId, close, updated }: Scope & {
           const outcome = reportOutcome(data, body, res.httpStatus, res.data, tenantId);
           setResult(outcome);
           // A reply can be edited while a decision is pending. Keep tracking both.
-          setReceipt(previous => ({ ...previous, ...outcome.receipt }));
+          remember(replyOnly ? { ...receipt, ...outcome.receipt } : outcome.receipt);
           updated();
           reload();
         } catch (failure) {
+          if (failure instanceof UnconfirmedCorrection) {
+            remember(failure.receipt);
+            updated();
+            reload();
+            return;
+          }
           if (failure instanceof RequestError && failure.status === 409) {
             setNotice(failure.code === "RPT_DECISION_IN_PROGRESS" ? "이전 결정의 결과 확인 중입니다. 결정 이력을 확인해 주세요." :
               "이미 처리됐거나 변경된 신고입니다. 최신 상세를 확인해 주세요.");
@@ -185,6 +194,8 @@ function ReportList({ profile, tenantId, updated, bikeNo = "" }: Scope & { updat
   const [formKey, setFormKey] = useState(0);
   const [pages, setPages] = useState<string[]>([]);
   const [reportId, select] = useState("");
+  // Keep the original decision across dialog reopens in this region only.
+  const [receipts, setReceipts] = useState<Record<string, ReportReceipt>>({});
   const refreshButton = useRef<HTMLButtonElement>(null);
   const page = useRead<ReportRow[]>(profile, ended ? "endedReportList" : "reportList", {
     tenantId, query: { ...filters, size: 10, cursor: pages.at(-1) },
@@ -236,13 +247,15 @@ function ReportList({ profile, tenantId, updated, bikeNo = "" }: Scope & { updat
       <button disabled={!validPage || !page.next || pages.includes(page.next)} onClick={() => page.next && setPages([...pages, page.next])}>다음</button>
       <button ref={refreshButton} onClick={page.refresh}>새로고침</button>
     </div>
-    {reportId && <ReportDialog {...{ profile, tenantId, reportId }} close={() => {
-      select("");
-      // A refreshed table can replace the original trigger after a write.
-      requestAnimationFrame(() => {
-        if (document.activeElement === document.body) refreshButton.current?.focus({ preventScroll: true });
-      });
-    }}
+    {reportId && <ReportDialog key={reportId} {...{ profile, tenantId, reportId }} receipt={receipts[reportId]}
+      remember={next => setReceipts(previous => ({ ...previous, [reportId]: next }))}
+      close={() => {
+        select("");
+        // A refreshed table can replace the original trigger after a write.
+        requestAnimationFrame(() => {
+          if (document.activeElement === document.body) refreshButton.current?.focus({ preventScroll: true });
+        });
+      }}
       updated={() => { page.refresh(); updated?.(); }}/>}
   </section>;
 }

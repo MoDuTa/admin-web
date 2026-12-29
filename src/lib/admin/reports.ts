@@ -215,8 +215,11 @@ export function validDetail(row: ReportDetail, reportId: string, tenant: string)
         Object.hasOwn(decisions, d.decision) && ["PENDING", "ACCEPTED", "REJECTED"].includes(d.decisionStatus) &&
         [d.memo, d.rejectCode, d.rentalResult].every(s => s == null || typeof s === "string") &&
         (d.returnStationId == null || regionalId(d.returnStationId, tenant)) && validResultDetail(d.resultDetail, row, tenant) &&
-        (d.decisionStatus !== "ACCEPTED" || !d.returnStationId || !d.resultDetail?.rental?.returnStationId ||
-          d.resultDetail.rental.returnStationId === d.returnStationId)) ||
+        (d.decision !== "CORRECTION" || (d.handlingMethod != null && Object.hasOwn(methods, d.handlingMethod))) &&
+        (d.handlingMethod === "RETURN_CORRECTION"
+          ? d.decision === "CORRECTION" && !!d.returnStationId &&
+            (d.decisionStatus !== "ACCEPTED" || d.resultDetail?.rental?.returnStationId === d.returnStationId)
+          : d.returnStationId == null)) ||
       new Set(row.decisions.map(d => d.decisionId)).size !== row.decisions.length) return false;
   if (row.reportType !== "USAGE_RETURN") return true;
   if (row.subType === "RETURN_ISSUE") return !!row.rentalId && !row.rentRequestId && !row.unlockTarget;
@@ -235,7 +238,7 @@ export function sameTarget(before: ReportDetail, latest: ReportDetail, tenant: s
     latest.decisions.every(item => before.decisions.some(d => d.decisionId === item.decisionId && d.decisionStatus === item.decisionStatus));
 }
 
-// RNT-14 readback is specified but has no regional controller in 2abea69.
+// RNT-14 readback is specified but has no regional controller in 563b67b.
 // Keep its identifier check separate from the active RPT-05/09 contract.
 export type RentalDetail = {
   rentalId: string; bikeNo: string; status: string;
@@ -265,16 +268,35 @@ const results: Record<string, string> = {
 };
 
 export type ReportReceipt = {
-  version: number; decisionId?: string; decisionStatus?: ReportDetail["decisions"][number]["decisionStatus"];
+  reportId: string; version: number; decisionId?: string; decisionStatus?: ReportDetail["decisions"][number]["decisionStatus"];
+  decision?: string; handlingMethod?: string; returnStationId?: string;
 };
 
-// The read following a write can lag behind. A pending decision can already
-// have settled by the next read, but a settled decision cannot go backwards.
+// D-RPT-20. The first scheduled check is not a completion deadline.
+export const pendingNotice = "처리 결과 확인 중입니다. 대여 서비스의 결과를 받지 못해 서버가 자동으로 다시 확인합니다. " +
+  "첫 재확인까지 약 20분이 걸릴 수 있으며, 처리 상황에 따라 더 늦어질 수 있습니다. 잠시 후 ‘상세 새로고침’으로 결정 이력을 확인해 주세요.";
+
+// History may already be final after a 202. Match the submitted station, not
+// just two values from the same response. A rejection can show an old rental.
 export function reflectsReceipt(report: ReportDetail, receipt?: ReportReceipt) {
   if (!receipt) return true;
-  return report.version >= receipt.version && (!receipt.decisionId ||
-    report.decisions.some(d => d.decisionId === receipt.decisionId &&
-      (receipt.decisionStatus === "PENDING" || d.decisionStatus === receipt.decisionStatus)));
+  if (report.reportId !== receipt.reportId || !versionNumber(report.version) || report.version < receipt.version) return false;
+  if (!receipt.decisionId) return true;
+  const entry = report.decisions.find(d => d.decisionId === receipt.decisionId);
+  if (!entry || entry.decision !== receipt.decision ||
+      (receipt.handlingMethod && entry.handlingMethod !== receipt.handlingMethod) ||
+      (receipt.decisionStatus !== "PENDING" && entry.decisionStatus !== receipt.decisionStatus)) return false;
+  if (receipt.handlingMethod !== "RETURN_CORRECTION") return true;
+  return !!receipt.returnStationId && entry.returnStationId === receipt.returnStationId &&
+    (entry.decisionStatus !== "ACCEPTED" || entry.resultDetail?.rental?.returnStationId === receipt.returnStationId);
+}
+
+export const stationCheckNotice = "요청한 반납 대여소와 처리 결과가 일치하는지 확인할 수 없습니다. 신고 상세와 결정 이력을 다시 확인해 주세요.";
+
+export class UnconfirmedCorrection extends Error {
+  constructor(readonly receipt: ReportReceipt) {
+    super(stationCheckNotice);
+  }
 }
 
 type Outcome = { text: string; warning: boolean; pendingId?: string; receipt: ReportReceipt };
@@ -288,33 +310,44 @@ export function reportOutcome(report: ReportDetail, body: Record<string, unknown
         data.publicReply !== body.publicReply || !timestamp(data.repliedAt)) throw unknown;
     const unchanged = data.changeKind === null && data.publicReply === report.publicReply && data.version === report.version;
     if (!unchanged && (data.changeKind !== (report.hasReply ? "EDIT" : "NEW") || data.version === report.version)) throw unknown;
-    return { text: unchanged ? "기존 공개 답변과 같습니다." : "공개 답변을 저장했습니다.", warning: false, receipt: { version: data.version } };
+    return { text: unchanged ? "기존 공개 답변과 같습니다." : "공개 답변을 저장했습니다.", warning: false, receipt: { reportId: report.reportId, version: data.version } };
   }
   const detail = data.resultDetail as ResultDetail | null;
   if (!isUuid(data.decisionId) || !timestamp(data.decidedAt) || data.version <= report.version ||
       report.decisions.some(d => d.decisionId === data.decisionId) ||
       !validResultDetail(detail, report, tenant)) throw unknown;
   const { rentalResult, rejectCode, version, decisionId } = data;
+  const { decision, handlingMethod, returnStationId } = body;
+  if (typeof decision !== "string" || (handlingMethod === "RETURN_CORRECTION" && !regionalId(returnStationId, tenant))) throw unknown;
+  const submitted = {
+    reportId: report.reportId, version, decisionId, decision,
+    handlingMethod: typeof handlingMethod === "string" ? handlingMethod : undefined,
+    returnStationId: typeof returnStationId === "string" ? returnStationId : undefined,
+  };
   if (status === 202 && data.decisionStatus === "PENDING" && data.finalDecision == null && !rentalResult && !rejectCode &&
       (body.decision === "CORRECTION" ? data.status === "IN_PROGRESS" : data.status === "RECEIVED"))
-    return { text: "처리 결과 확인 중입니다. 결정 이력을 다시 확인해 주세요.", warning: true, pendingId: decisionId,
-      receipt: { version, decisionId, decisionStatus: "PENDING" } };
+    return { text: pendingNotice, warning: true, pendingId: decisionId,
+      receipt: { ...submitted, decisionStatus: "PENDING" } };
   if (status === 200 && data.decisionStatus === "REJECTED" && data.status === "RECEIVED" &&
       data.finalDecision == null && rentalResult === "REJECTED" && text(rejectCode, 80))
     return { text: "처리가 거절됐습니다. " + rejectReason(rejectCode) + " (" + rejectCode + ")", warning: true,
-      receipt: { version, decisionId, decisionStatus: "REJECTED" } };
+      receipt: { ...submitted, decisionStatus: "REJECTED" } };
   if (status !== 200 || data.decisionStatus !== "ACCEPTED" || data.finalDecision !== body.decision ||
       rejectCode != null ||
       data.status !== (body.decision === "RECOVERY_NEEDED" ? "IN_PROGRESS" : "CLOSED")) throw unknown;
   const allowed = body.decision === "CORRECTION" ? ["FIXED", "FIX_ACCEPTED"] :
     body.decision === "NO_ISSUE" && report.reportType === "USAGE_RETURN" ? ["CLOSED"] :
     body.siteResult === "RELOCATED" ? ["RELOCATED"] : body.siteResult === "NOT_FOUND" ? ["LOST_SET"] : [];
-  const receipt: ReportReceipt = { version, decisionId, decisionStatus: "ACCEPTED" };
+  const receipt: ReportReceipt = { ...submitted, decisionStatus: "ACCEPTED" };
   const replyChanged = body.publicReply != null && (body.publicReply !== data.publicReply || !timestamp(data.repliedAt));
   if (allowed.length) {
     if (typeof rentalResult !== "string" || !allowed.includes(rentalResult)) throw unknown;
-    if (body.handlingMethod === "RETURN_CORRECTION" && detail?.rental?.returnStationId != null &&
-        detail.rental.returnStationId !== body.returnStationId) throw unknown;
+    if (handlingMethod === "RETURN_CORRECTION" && detail?.rental?.returnStationId !== returnStationId) {
+      // Report may acknowledge a fee revision without a rental snapshot.
+      if (rentalResult === "FIX_ACCEPTED" && detail?.rental == null)
+        return { text: "정정 접수 응답에 반납 대여소가 없습니다. 결정 이력을 확인해 주세요.", warning: true, receipt };
+      throw new UnconfirmedCorrection(receipt);
+    }
     // D-RPT-26 preserves a newer reply written while Rental was processing the decision.
     if (replyChanged) return { text: results[rentalResult] + " 제출한 답변의 반영 여부를 최신 공개 답변에서 확인해 주세요.", warning: true, receipt };
     return { text: results[rentalResult], warning: false, receipt };
