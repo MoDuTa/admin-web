@@ -3,7 +3,7 @@ require("./load.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { requestFor } = require("../../src/lib/admin/commands.ts");
-const { reportCommands, validDetail, validRow, validReportPage, sameTarget, reflectsReceipt, matchesRental, rejectReason } = require("../../src/lib/admin/reports.ts");
+const { reportCommands, validDetail, validRow, validReportPage, sameTarget, reflectsReceipt, stationComparison, matchesRental, rejectReason } = require("../../src/lib/admin/reports.ts");
 const local = { roleCode: "TENANT_GENERAL", tenantId: "002", sessionType: "NORMAL" };
 const central = { ...local, roleCode: "CENTRAL_MASTER", tenantId: null };
 const send = (name, args = {}, profile = local) => requestFor(reportCommands[name], profile, args);
@@ -355,4 +355,36 @@ test("RPT-05·09 반납 보정 이외의 처리에는 반납 대여소를 요구
   const settled = {...detail,...tempLock,version:13,decisions:[{...accepted,...body,returnStationId:null,resultDetail:null}]};
   assert.ok(validDetail(settled,reportId,"002"));
   assert.ok(reflectsReceipt(settled,receipt));
+});
+
+test("RPT-05·09 불일치 시 최초 요청과 이력·대여 결과를 읽기 전용으로 구분", () => {
+  const receipt = result(202,pendingDecision).receipt;
+  for (const [history,rental] of [[otherStation,otherStation],[stationId,otherStation],[otherStation,stationId],
+    [stationId,null],[null,stationId]]) {
+    const row = correctionHistory(history,rental);
+    row.decisions[0].memo = "비교에서 제외";
+    assert.deepEqual(stationComparison(row,reportId,"002",receipt),{
+      reportId, decisionId:accepted.decisionId, requested:stationId, history, rental,
+    });
+    assert.equal(reflectsReceipt(row,receipt),false);
+  }
+  const row = correctionHistory(stationId,stationId);
+  assert.equal(stationComparison(row,reportId,"002",receipt),undefined);
+  Object.assign(row.decisions[0],{decisionStatus:"REJECTED",resultDetail:{rental:{status:"ENDED",returnStationId:otherStation}}});
+  assert.equal(stationComparison(row,reportId,"002",receipt),undefined);
+});
+
+test("RPT-05·09 관할·신고·버전·결정이 불확실하면 대조 정보 비공개", () => {
+  const receipt = result(202,pendingDecision).receipt;
+  const row = correctionHistory(otherStation,otherStation);
+  const [entry] = row.decisions;
+  for (const patch of [{decisionId:reportId},{version:14},{reportId:accepted.decisionId},{decision:"SITE_CHECK"},
+    {handlingMethod:"END_NO_CHARGE"},{decisionStatus:"REJECTED"},{returnStationId:"003-"+reportId}])
+    assert.equal(stationComparison(row,reportId,"002",{...receipt,...patch}),undefined);
+  assert.equal(stationComparison(row,accepted.decisionId,"002",receipt),undefined);
+  assert.equal(stationComparison(row,reportId,"002"),undefined);
+  for (const changed of [{...row,decisions:[entry,entry]}, {...row,decisions:null},
+    correctionHistory("003-"+reportId,otherStation),correctionHistory(otherStation,"003-"+reportId),
+    correctionHistory("invalid",otherStation),correctionHistory(otherStation,"invalid")])
+    assert.equal(stationComparison(changed,reportId,"002",receipt),undefined);
 });

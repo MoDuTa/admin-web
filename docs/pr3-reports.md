@@ -53,6 +53,8 @@ ROOT·ACCOUNT_OPERATOR·BILLING_OPERATOR는 접근할 수 없다. 업무 요청�
 | 200 수락 또는 대기 후 수락 | 최초 요청, 해당 이력의 `returnStationId`, `resultDetail.rental.returnStationId`가 모두 같아야 한다. 같은 결정 번호라도 두 응답 값이 모두 다른 대여소라면 완료 표시와 재제출을 막고 다시 조회하도록 안내한다. 필수값이 없어도 동일하게 처리한다. `FIX_ACCEPTED`에 요금 차수만 있는 서버 테스트 사례에서는 정정 접수와 반납처 확인을 구분한다. |
 | 거절 | 제출한 반납 대여소와 결정 이력을 비교한다. 거절 응답의 현재 대여 상태는 기존 반납처를 포함할 수 있다. 거절 사유와 최신 상태를 확인한 다음 필요할 때 새 결정을 제출한다. |
 
+[CodeRabbit 후속 의견](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082572251)에 따라 반납처 불일치 시 **반납 대여소 비교**에서 신고·결정 번호와 최초 요청, 결정 이력, 수락 결과의 대여소 번호만 읽기 전용으로 제공한다. 없는 반납처는 ‘확인 불가’로 표시한다. 같은 관할·신고·결정, 버전과 처리 방식이 확인되지 않거나 식별자 형식이 잘못되면 비교 정보를 숨긴다. 원문·내부 메모와 입력 폼은 표시하지 않는다. **다시 시도**는 상세 조회만 실행한다.
+
 [규성님 의견](https://github.com/MoDuTa/admin-web/pull/17#pullrequestreview-6540446023)에 따라 서버의 자동 확인과 화면의 수동 조회를 구분했다. [결정 처리](https://github.com/MoDuTa/backend/blob/563b67b/services/report/src/main/java/com/moduta/report/application/decision/DecideReport.java)는 결과를 받지 못하면 같은 결정 번호로 즉시 한 번 더 확인한다. 그래도 결과가 불명확하면 202로 답한다. [스케줄러](https://github.com/MoDuTa/backend/blob/563b67b/services/report/src/main/java/com/moduta/report/infra/scheduler/TheftHoldRealertScheduler.java)는 기본 설정에서 한국 시간 기준 10분마다 [결정 재확인](https://github.com/MoDuTa/backend/blob/563b67b/services/report/src/main/java/com/moduta/report/application/alert/RecheckPendingDecisions.java)을 실행한다. [10분 경과 기준](https://github.com/MoDuTa/backend/blob/563b67b/services/report/src/main/java/com/moduta/report/application/alert/RecheckPendingIntakes.java)은 결정 시각에 적용된다. 따라서 첫 정기 재확인까지 약 10~20분이 걸릴 수 있다. 연동 장애가 계속되거나 운영 설정이 달라지면 더 늦어질 수 있다.
 
 관리자는 **상세 새로고침**으로 결정 이력을 읽는다. 웹이 주기적으로 조회하거나 보정을 자동 재전송하지 않는다. 수락 또는 거절을 확인하면 대기 안내를 지운다.

@@ -224,15 +224,25 @@ async function checkReports({browser,origin,errors,watchPage,workspaceLogin}) {
       await button(dialog,"상세 새로고침").click();
       const mismatch = dialog.getByRole("alert").filter({hasText:/요청한 반납 대여소/});
       await mismatch.waitFor();
+      const comparison = dialog.getByRole("group",{name:"반납 대여소 비교"});
+      const checkStations = async () => {
+        assert.deepEqual(await comparison.locator("dd").allTextContents(),
+          [row.reportId, entry.decisionId, original, different, different]);
+        assert.equal(await dialog.locator("form").count(),0);
+        assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth+1));
+      };
+      await checkStations();
       assert.equal(await decision.count(),0);
       assert.equal(await dialog.getByText(/보정이 완료|보정 · 수락/).count(),0);
       await button(dialog,"닫기").click();
       await button(page,"기타 고장").click();
       await dialog.getByText("기타 고장입니다.").waitFor();
       assert.equal(await mismatch.count(),0);
+      assert.equal(await comparison.count(),0);
       await button(dialog,"닫기").click();
       await button(page,"잠금 해제 실패").click();
       await mismatch.waitFor();
+      await checkStations();
       assert.equal(state.decisions,4);
       entry.returnStationId = original;
       if (name === "other") {
@@ -244,6 +254,7 @@ async function checkReports({browser,origin,errors,watchPage,workspaceLogin}) {
       await dialog.getByText(name === "other" ? /이미 처리된 요청입니다.*ALREADY_RESOLVED/ : "이용·반납 보정 · 수락").waitFor();
       assert.equal(await pendingMessage.count(),0);
       assert.equal(await mismatch.count(),0);
+      assert.equal(await comparison.count(),0);
       assert.equal(await dialog.locator('option[value="CORRECTION"]').count(),name === "other" ? 1 : 0);
       assert.equal(state.decisions,4);
       assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth+1));

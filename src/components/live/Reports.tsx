@@ -9,7 +9,7 @@ import type { Menu } from "@/lib/admin/navigation";
 import { call, RequestError } from "@/lib/admin/client";
 import {
   correctionMethods, decisions, methods, optionsFor, pendingNotice, reportBody, reportOutcome, siteResults, statuses, types,
-  stationCheckNotice, UnconfirmedCorrection, validReportPage, validDetail, sameTarget, reflectsReceipt, rejectReason, type ReportDetail, type ReportRow, type ReportReceipt,
+  stationCheckNotice, stationComparison, UnconfirmedCorrection, validReportPage, validDetail, sameTarget, reflectsReceipt, rejectReason, type ReportDetail, type ReportRow, type ReportReceipt,
 } from "@/lib/admin/reports";
 import { date, Dialog, Facts, useMutation, useRead, values } from "./AccountParts";
 
@@ -86,11 +86,20 @@ function ReportDialog({ profile, tenantId, reportId, close, updated, receipt, re
   const [hideError, setHideError] = useState(false);
   const reload = () => { setDecision("REPLY"); refresh(); setStale(false); setHideError(true); };
   if (!data || !validDetail(data, reportId, tenantId) || !reflectsReceipt(data, receipt)) {
+    const comparison = data && stationComparison(data, reportId, tenantId, receipt);
     return <Dialog title="신고 상세" onClose={close} pending={pending}>
       {notice && <p role="alert">{notice}</p>}
       {feedback && result?.pendingId && <p role="status">{pendingNotice}</p>}
       {feedback ?? <>
         <p role="alert">{receipt?.returnStationId ? stationCheckNotice : unknownResponse}</p>
+        {comparison && <div role="group" aria-label="반납 대여소 비교">
+          <h3>반납 대여소 비교</h3>
+          <Facts items={{
+            "신고 번호": comparison.reportId, "결정 번호": comparison.decisionId,
+            "최초 요청 대여소": comparison.requested, "결정 이력 대여소": comparison.history ?? "확인 불가",
+            "수락 결과 대여소": comparison.rental ?? "확인 불가",
+          }}/>
+        </div>}
         <button onClick={reload}>다시 시도</button>
       </>}
     </Dialog>;

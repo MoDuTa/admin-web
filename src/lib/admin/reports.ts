@@ -203,7 +203,8 @@ function validResultDetail(detail: ResultDetail | null, report: ReportDetail, te
       (!report.bikeNo || report.bikeNo === bike.bikeNo));
 }
 
-export function validDetail(row: ReportDetail, reportId: string, tenant: string) {
+// Validate the response shape and tenant before reading any comparison values.
+function validDetailFields(row: ReportDetail, reportId: string, tenant: string) {
   if (!validRow(row, tenant) || row.reportId !== reportId || !versionNumber(row.version) ||
       (row.locationLat != null && (!Number.isFinite(row.locationLat) || Math.abs(row.locationLat) > 90)) ||
       (row.locationLng != null && (!Number.isFinite(row.locationLng) || Math.abs(row.locationLng) > 180)) ||
@@ -216,15 +217,18 @@ export function validDetail(row: ReportDetail, reportId: string, tenant: string)
         [d.memo, d.rejectCode, d.rentalResult].every(s => s == null || typeof s === "string") &&
         (d.returnStationId == null || regionalId(d.returnStationId, tenant)) && validResultDetail(d.resultDetail, row, tenant) &&
         (d.decision !== "CORRECTION" || (d.handlingMethod != null && Object.hasOwn(methods, d.handlingMethod))) &&
-        (d.handlingMethod === "RETURN_CORRECTION"
-          ? d.decision === "CORRECTION" && !!d.returnStationId &&
-            (d.decisionStatus !== "ACCEPTED" || d.resultDetail?.rental?.returnStationId === d.returnStationId)
-          : d.returnStationId == null)) ||
+        (d.handlingMethod === "RETURN_CORRECTION" ? d.decision === "CORRECTION" : d.returnStationId == null)) ||
       new Set(row.decisions.map(d => d.decisionId)).size !== row.decisions.length) return false;
   if (row.reportType !== "USAGE_RETURN") return true;
   if (row.subType === "RETURN_ISSUE") return !!row.rentalId && !row.rentRequestId && !row.unlockTarget;
   return row.unlockTarget === "RENT_REQUEST" ? !!row.rentRequestId && !row.rentalId :
     row.unlockTarget === "TEMP_LOCK" && !!row.rentalId && !row.rentRequestId;
+}
+
+export function validDetail(row: ReportDetail, reportId: string, tenant: string) {
+  return validDetailFields(row, reportId, tenant) && row.decisions.every(d =>
+    d.handlingMethod !== "RETURN_CORRECTION" || (!!d.returnStationId &&
+      (d.decisionStatus !== "ACCEPTED" || d.resultDetail?.rental?.returnStationId === d.returnStationId)));
 }
 
 // Re-read the authoritative report just before a write. A rental request and a
@@ -276,22 +280,45 @@ export type ReportReceipt = {
 export const pendingNotice = "처리 결과 확인 중입니다. 대여 서비스의 결과를 받지 못해 서버가 자동으로 다시 확인합니다. " +
   "첫 재확인까지 약 20분이 걸릴 수 있으며, 처리 상황에 따라 더 늦어질 수 있습니다. 잠시 후 ‘상세 새로고침’으로 결정 이력을 확인해 주세요.";
 
-// History may already be final after a 202. Match the submitted station, not
-// just two values from the same response. A rejection can show an old rental.
-export function reflectsReceipt(report: ReportDetail, receipt?: ReportReceipt) {
-  if (!receipt) return true;
-  if (report.reportId !== receipt.reportId || !versionNumber(report.version) || report.version < receipt.version) return false;
-  if (!receipt.decisionId) return true;
-  const entry = report.decisions.find(d => d.decisionId === receipt.decisionId);
-  if (!entry || entry.decision !== receipt.decision ||
-      (receipt.handlingMethod && entry.handlingMethod !== receipt.handlingMethod) ||
-      (receipt.decisionStatus !== "PENDING" && entry.decisionStatus !== receipt.decisionStatus)) return false;
-  if (receipt.handlingMethod !== "RETURN_CORRECTION") return true;
-  return !!receipt.returnStationId && entry.returnStationId === receipt.returnStationId &&
-    (entry.decisionStatus !== "ACCEPTED" || entry.resultDetail?.rental?.returnStationId === receipt.returnStationId);
+function matchesReport(report: ReportDetail, receipt: ReportReceipt) {
+  return report.reportId === receipt.reportId && versionNumber(report.version) && report.version >= receipt.version;
 }
 
-export const stationCheckNotice = "요청한 반납 대여소와 처리 결과가 일치하는지 확인할 수 없습니다. 신고 상세와 결정 이력을 다시 확인해 주세요.";
+function receiptDecision(report: ReportDetail, receipt: ReportReceipt) {
+  return report.decisions.find(d => d.decisionId === receipt.decisionId && d.decision === receipt.decision &&
+    (!receipt.handlingMethod || d.handlingMethod === receipt.handlingMethod) &&
+    (receipt.decisionStatus === "PENDING" || d.decisionStatus === receipt.decisionStatus));
+}
+
+function matchesStation(entry: ReportDetail["decisions"][number], requested?: string) {
+  return !!requested && entry.returnStationId === requested &&
+    (entry.decisionStatus !== "ACCEPTED" || entry.resultDetail?.rental?.returnStationId === requested);
+}
+
+// History may already be final after a 202. A rejection can show an old rental.
+export function reflectsReceipt(report: ReportDetail, receipt?: ReportReceipt) {
+  if (!receipt) return true;
+  if (!matchesReport(report, receipt)) return false;
+  if (!receipt.decisionId) return true;
+  const entry = receiptDecision(report, receipt);
+  return !!entry && (receipt.handlingMethod !== "RETURN_CORRECTION" || matchesStation(entry, receipt.returnStationId));
+}
+
+// Read-only evidence for the same decision. Never use this in place of validDetail for a write.
+export function stationComparison(report: ReportDetail, reportId: string, tenant: string, receipt?: ReportReceipt) {
+  if (receipt?.handlingMethod !== "RETURN_CORRECTION" || !validTenant(tenant) ||
+      !regionalId(receipt.returnStationId, tenant) || !validDetailFields(report, reportId, tenant) ||
+      report.reportType !== "USAGE_RETURN" || !matchesReport(report, receipt)) return;
+  const entry = receiptDecision(report, receipt);
+  if (!entry || matchesStation(entry, receipt.returnStationId)) return;
+  return {
+    reportId, decisionId: entry.decisionId, requested: receipt.returnStationId,
+    history: entry.returnStationId ?? null,
+    rental: entry.decisionStatus === "ACCEPTED" ? entry.resultDetail?.rental?.returnStationId ?? null : null,
+  };
+}
+
+export const stationCheckNotice = "요청한 반납 대여소와 처리 결과가 일치하는지 확인할 수 없습니다. ‘다시 시도’를 눌러 상세를 조회해 주세요. 보정 요청은 다시 전송되지 않습니다.";
 
 export class UnconfirmedCorrection extends Error {
   constructor(readonly receipt: ReportReceipt) {
