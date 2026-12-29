@@ -3,7 +3,7 @@
 import { useState } from "react";
 import type { Profile } from "@/lib/admin/access";
 import { call, requestId, RequestError } from "@/lib/admin/client";
-import { centerInput, centerSaved, type MaintenanceCenter } from "@/lib/admin/field";
+import { centerInput, centerSaved, validMaintenanceCenter, type MaintenanceCenter } from "@/lib/admin/field";
 import { Dialog, Facts, uncertain, useMutation, usePages, values } from "./AccountParts";
 
 type Props = { profile: Profile };
@@ -79,7 +79,7 @@ function CenterEditor({ profile, previous, close, saved }: EditorProps) {
 }
 
 export function CenterRecords({ profile, changed }: Props & { changed: (message: string) => void }) {
-  const records = usePages<MaintenanceCenter>(profile, "maintenanceCenters");
+  const records = usePages<unknown>(profile, "maintenanceCenters");
   const [editor, edit] = useState<MaintenanceCenter | "new">();
   const [selected, select] = useState<MaintenanceCenter>();
   const close = () => { edit(undefined); select(undefined); };
@@ -97,10 +97,13 @@ export function CenterRecords({ profile, changed }: Props & { changed: (message:
     {records.data && (!records.data.length ? <p>조건에 맞는 센터가 없습니다.</p> :
       <div className="table-scroll"><table>
         <thead><tr><th>센터명</th><th>주소</th><th>사용 상태</th><th>버전</th><th>정보 변경</th></tr></thead>
-        <tbody>{records.data.map(c => <tr key={c.centerId}>
+        <tbody>{records.data.map((c, index) => validMaintenanceCenter(c, profile.tenantId) ? <tr key={c.centerId}>
           <td><button onClick={() => select(c)}>{c.centerName}</button></td><td>{c.address}</td>
           <td><span className="state-tag" data-state={c.useStatus === "ENABLED" ? "ACTIVE" : "STOPPED"}>{c.useStatus === "ENABLED" ? "사용 중" : "사용 중지"}</span></td>
           <td>{c.centerVersion}</td><td><button onClick={() => edit(c)}>수정</button></td>
+        </tr> : <tr key={"incomplete-" + index}>
+          <td colSpan={4}>센터 정보 확인 불가 · 필수 정보가 누락되었거나 잘못되었습니다.</td>
+          <td><button type="button" onClick={records.refresh}>다시 조회</button></td>
         </tr>)}</tbody>
       </table></div>)}
     {records.controls}

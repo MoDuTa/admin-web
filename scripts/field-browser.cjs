@@ -40,9 +40,11 @@ function handleField({req,url,body,send,actor}) {
     s.created = {...s.created,address:body.address,centerVersion:2};
     send({data:s.created});
   } else if (path === field+"/centers" && method === "GET") {
+    if (s.patches) s.refreshed.add("centers");
     send(list([summary]));
   } else if (path === field+"/centers/"+id(10) && method === "GET") {
-    send({data:detail});
+    if (s.probe) s.lookups.push("target");
+    send({data:s.probe==="disabled" ? {...detail,useStatus:"DISABLED"} : detail});
   } else if (path === field+"/admin-areas" && method === "GET") {
     assert.equal(url.searchParams.get("isActive"),"true");
     send(list([s.invalidArea ? {...area,isActive:null} : area]));
@@ -56,9 +58,32 @@ function handleField({req,url,body,send,actor}) {
     s.regions = [{...body.regions[0],districtCode:area.districtCode}];
     send({data:{centerId:id(10),regions:s.regions,stationCount:1,transferPendingStationIds:[],releasedVisitCount:0}});
   } else if (path === field+"/drivers" && method === "GET") {
-    send(list([{driverId:id(11),centerId:s.driver,driverName:"배달 기사",isWorking:false,accountStatus:"ACTIVE",
-      lockStatus:"NORMAL",normalLoad:0,brokenLoad:0,extraCapacity:15}]));
+    const row = {driverId:id(11),centerId:s.driver,driverName:"배달 기사",isWorking:false,accountStatus:"ACTIVE",
+      lockStatus:"NORMAL",normalLoad:0,brokenLoad:0,extraCapacity:15};
+    const size = Number(url.searchParams.get("size"));
+    if (size===10) {
+      if (s.patches) s.refreshed.add("drivers");
+      send({data:[row],page:{nextCursor:null,size}});
+    } else {
+      assert.equal(size,50);
+      const cursor = url.searchParams.get("cursor");
+      assert.deepEqual([...url.searchParams.keys()].sort(),cursor ? ["cursor","size"] : ["size"]);
+      s.lookups.push(cursor ?? "first");
+      if (s.probe==="unavailable") send({code:"GWY_UPSTREAM_UNAVAILABLE"},503);
+      else if (s.probe==="missing") send({data:[],page:{nextCursor:null,size}});
+      else if (s.probe==="ok" && !cursor)
+        send({data:[{...row,driverId:id(10)}],page:{size,nextCursor:"another+/="}});
+      else {
+        if (s.probe==="ok") assert.equal(cursor,"another+/=");
+        if (s.probe==="working") row.isWorking=true;
+        if (s.probe==="loaded") Object.assign(row,{brokenLoad:1,extraCapacity:14});
+        send({data:[row],page:{nextCursor:null,size}});
+      }
+    }
   } else if (path === field+"/drivers/"+id(11)+"/center" && method === "PATCH") {
+    assert.equal(s.probe,"ok");
+    assert.equal(++s.patches,1);
+    assert.deepEqual(s.lookups,["target","first","another+/="]);
     assert.deepEqual(body,{centerId:id(10)});
     s.driver = body.centerId;
     send({data:{driverId:id(11),centerId:s.driver}});
@@ -76,11 +101,12 @@ const button = (scope,name) => scope.getByRole("button",{name,exact:true});
 async function checkField({browser,origin,errors,watchPage,workspaceLogin}) {
   for (const [width,user,role,tenantId] of [[1440,"town","TENANT_MASTER","007"],[390,"other","TENANT_GENERAL","008"]]) {
     const context = await browser.newContext({baseURL:origin,viewport:{width,height:850}});
-    state = {tenantId,user,creates:0,times:empty,regions:[],driver:null,first:{centerId:id(10),tenantId,
+    state = {tenantId,user,creates:0,times:empty,regions:[],driver:null,patches:0,refreshed:new Set(),first:{centerId:id(10),tenantId,
       centerName:tenantId === "007" ? "한강센터" : "갑천센터",address:"하천로 1",latitude:36,longitude:127,
       useStatus:"ENABLED",centerVersion:1}};
     try {
-      const page = await watchPage(context,errors);
+      const page = await watchPage(context,errors,(path,status)=>
+        state?.probe==="unavailable" && path==="/internal/admin/run" && status===503);
       page.on("dialog",dialog=>dialog.accept());
       await page.goto("/login");
       await workspaceLogin(page,origin,user,role,"/seoul","현장 운영");
@@ -119,10 +145,36 @@ async function checkField({browser,origin,errors,watchPage,workspaceLogin}) {
       await dialog.getByLabel("도심구 물빛동").waitFor();
       assert.equal(await dialog.getByLabel("도심구 물빛동").isChecked(),true);
       await button(dialog,"닫기").click();
-      await button(page,"소속 변경").click();
-      await dialog.getByLabel("새 소속 센터").selectOption(id(10));
-      await button(dialog,"소속 저장").click();
+      const drivers=page.getByRole("region",{name:"기사 소속 관리"});
+      const openMove=async probe=>{
+        await button(drivers,"소속 변경").click();
+        await dialog.getByLabel("새 소속 센터").selectOption(id(10));
+        state.probe=probe;
+        state.lookups=[];
+      };
+      for (const probe of ["changed","working","loaded","disabled","missing","unavailable"]) {
+        await openMove(probe);
+        if (probe==="changed") state.driver=id(13);
+        await button(dialog,"소속 저장").click();
+        await dialog.getByRole("alert").filter({hasText:"새로고침"}).waitFor();
+        if (probe==="unavailable") await page.waitForLoadState("networkidle");
+        assert.equal(await button(dialog,"소속 저장").isDisabled(),true);
+        assert.equal(state.patches,0);
+        assert.deepEqual(state.lookups,probe==="disabled" ? ["target"] : ["target","first"]);
+        await button(dialog,"닫기").click();
+        state.probe=undefined;
+        state.driver=null;
+        await button(drivers,"새로고침").click();
+        await drivers.getByRole("cell",{name:"미배정",exact:true}).waitFor();
+      }
+      console.log("PASS driver preflight / concurrent transfer, work, load, disabled center, missing and unavailable / no PATCH /",width);
+      await openMove("ok");
+      await button(dialog,"소속 저장").evaluate(b=>{ b.click(); b.click(); });
       await page.getByText(/기사의 소속 센터를 저장했습니다/).waitFor();
+      await drivers.getByRole("cell",{name:state.first.centerName,exact:true}).waitFor();
+      await button(summary,state.first.centerName).waitFor();
+      assert.equal(state.patches,1);
+      assert.deepEqual(state.refreshed,new Set(["drivers","centers"]));
       await page.goto("/seoul/redistribution");
       await button(page,"출발 시간 설정").click();
       await dialog.getByLabel("출발 시간 1",{exact:true}).fill("16:30");

@@ -160,11 +160,19 @@ export function validDepartures(value: Departures) {
       text(value.updatedBy) && !!value.updatedAt && Number.isFinite(Date.parse(value.updatedAt)));
 }
 
+export function validMaintenanceCenter(value: unknown, tenantId: string | null): value is MaintenanceCenter {
+  return object(value) && validTenant(tenantId) && value.tenantId === tenantId && id(value.centerId) &&
+    validCenter(value) && status(value.useStatus) && Number.isSafeInteger(value.centerVersion) &&
+    Number(value.centerVersion) >= 1;
+}
+
 export function centerInput(fields: Record<string,string>, previous?: MaintenanceCenter) {
   const { centerName, address, latitude, longitude, useStatus, changeReason } = fields;
   const next = { centerName, address, latitude: Number(latitude), longitude: Number(longitude) };
   if (!latitude || !longitude || !validCenter(next)) throw new Error("센터명, 주소와 좌표를 확인해 주세요. 좌표는 소수점 이하 일곱 자리까지 입력합니다.");
   if (!previous) return next;
+  if (!validMaintenanceCenter(previous, previous.tenantId))
+    throw new Error("센터 원장 정보를 확인할 수 없습니다. 목록을 다시 조회해 주세요.");
   const changes = Object.entries({...next, useStatus}).filter(([k,v]) => previous[k as keyof MaintenanceCenter] !== v);
   if (!changes.length) throw new Error("수정한 항목이 없습니다.");
   const input = { ...Object.fromEntries(changes), expectedCenterVersion:previous.centerVersion, changeReason };
@@ -173,8 +181,8 @@ export function centerInput(fields: Record<string,string>, previous?: Maintenanc
 }
 
 export function centerSaved(data: MaintenanceCenter, tenantId: string | null, fields: Record<string,unknown>, old?: MaintenanceCenter) {
-  if (!data || !id(data.centerId) || data.tenantId !== tenantId ||
-      (old && old.centerId !== data.centerId) || data.centerVersion !== (old?.centerVersion ?? 0) + 1) return false;
+  if (!validMaintenanceCenter(data, tenantId) || data.centerVersion !== (old?.centerVersion ?? 0) + 1 ||
+      (old && (!validMaintenanceCenter(old, tenantId) || old.centerId !== data.centerId))) return false;
   const expected = { useStatus: "ENABLED", ...old, ...fields };
   return [...registration, "useStatus"].every(k => data[k as keyof MaintenanceCenter] === expected[k as keyof typeof expected]);
 }

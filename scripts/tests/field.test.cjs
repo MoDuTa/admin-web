@@ -2,7 +2,7 @@
 require("./load.cjs");
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { fieldCommands, centerInput, centerSaved, canMoveDriver, regionOptions, replaceRegions,
+const { fieldCommands, validMaintenanceCenter, centerInput, centerSaved, canMoveDriver, regionOptions, replaceRegions,
   sameRegions, validDepartures, singleAssignment, completedVisits, confirmedIntake, confirmedRepair } = require("../../src/lib/admin/field.ts");
 const { requestFor } = require("../../src/lib/admin/commands.ts");
 const { requestId } = require("../../src/lib/admin/client.ts");
@@ -220,4 +220,43 @@ test("FOP-03 잘못된 활성 행정구역 또는 중복 행을 빈 권역 해�
   assert.equal(validActiveAreas([row,row]),false);
   for (const changed of [{isActive:null},{assignedLevel:"DONG"},{assignedCenterId:centerId},{districtCode:"9999"},{adminDongName:""}])
     assert.equal(validActiveAreas([{...row,...changed}]),false);
+});
+
+const addressEdit = {centerName:input.centerName,address:"중앙로 5",latitude:String(input.latitude),
+  longitude:"127",useStatus:"ENABLED",changeReason:"주소 변경"};
+
+test("원장 상태가 누락되면 첫 옵션 ENABLED로 주소 변경을 제출하지 않음",()=>{
+  const incomplete = {...sample};
+  delete incomplete.useStatus;
+  assert.throws(()=>centerInput(addressEdit,incomplete),/원장/);
+  assert.equal(centerSaved({...sample,address:addressEdit.address,centerVersion:2},"007",
+    {address:addressEdit.address,useStatus:"ENABLED"},incomplete),false);
+});
+
+test("정비센터 원장 행은 식별자·소속·명칭·주소·좌표·상태·버전을 모두 확인",()=>{
+  assert.ok(validMaintenanceCenter(sample,"007"));
+  assert.equal(validMaintenanceCenter(sample,"008"),false);
+  for (const field of Object.keys(sample)) {
+    const incomplete = {...sample};
+    delete incomplete[field];
+    assert.equal(validMaintenanceCenter(incomplete,"007"),false,field);
+    assert.throws(()=>centerInput(addressEdit,incomplete),/원장/);
+  }
+  for (const changed of [{useStatus:"PAUSED"},{centerVersion:0},{centerId:"x"},{centerName:"  "},
+    {address:{}},{latitude:91},{longitude:12.12345678},{centerVersion:1.2},{centerVersion:"1"}]) {
+    const row = {...sample,...changed};
+    assert.equal(validMaintenanceCenter(row,"007"),false);
+    assert.throws(()=>centerInput(addressEdit,row),/원장/);
+  }
+});
+
+test("사용 중지 센터에서 주소만 바꾸면 상태를 보내지 않고 응답의 중지 상태를 확인",()=>{
+  const previous = {...sample,useStatus:"DISABLED"};
+  const body = centerInput({...addressEdit,useStatus:"DISABLED"},previous);
+  assert.deepEqual(send("centerUpdate",{params,body}).body,
+    {address:addressEdit.address,expectedCenterVersion:1,changeReason:addressEdit.changeReason});
+  const updated = {...previous,address:body.address,centerVersion:2};
+  assert.ok(centerSaved(updated,"007",body,previous));
+  assert.equal(centerSaved({...updated,useStatus:"ENABLED"},"007",body,previous),false);
+  assert.deepEqual(centerInput(addressEdit),{...input,address:addressEdit.address});
 });

@@ -6,7 +6,8 @@ import type { Menu } from "@/lib/admin/navigation";
 import { CenterRecords } from "./FieldCenters";
 import { DeparturePanel, FieldPending } from "./FieldSchedule";
 import { validStation, stockLabel, type StationDetail } from "@/lib/admin/stations";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { moveDriver, validDriver } from "@/lib/admin/driver-move";
 import type { Profile } from "@/lib/admin/access";
 import { call, RequestError } from "@/lib/admin/client";
 import {
@@ -118,25 +119,28 @@ function Regions({ profile, centerId, close, saved }: Editor & { centerId: strin
 function DriverEditor({ profile, driver, centers, close, saved }: Editor & { driver: Driver; centers: Center[] }) {
   const { run, pending, error } = useMutation();
   const [recheck, setRecheck] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
   const choices = centers.filter(c => c.useStatus === "ENABLED" && c.centerId !== driver.centerId);
   return <Dialog title={driver.driverName + " 기사 소속 변경"} onClose={close} pending={pending}>
     <form onSubmit={event => {
       event.preventDefault();
       const { centerId } = values(event.currentTarget);
       run(async () => {
-        const { driverId } = driver;
-        if (!canMoveDriver(driver) || !choices.some(c => c.centerId === centerId)) throw new Error("기사와 소속 센터를 다시 확인해 주세요.");
+        const target = choices.find(c => c.centerId === centerId);
+        if (!target) throw new Error("기사와 소속 센터를 다시 확인해 주세요.");
+        const controller = new AbortController();
+        request.current = controller;
         try {
-          const { httpStatus, data } = await call<{ driverId: string; centerId: string }>(
-            profile, "driverCenter", { params: { driverId }, body: { centerId } });
-          if (httpStatus !== 200 || data?.driverId !== driverId || data.centerId !== centerId) throw new Error(unknownResponse);
+          await moveDriver(profile, driver, target, controller.signal);
         } catch (e) {
+          if (controller.signal.aborted) return;
           setRecheck(true);
           if (e instanceof RequestError && ["FOP_DRIVER_BUSY", "FOP_DRIVER_NOT_ASSIGNABLE"].includes(e.code))
             throw new Error("현재 기사 상태에서는 소속을 변경할 수 없습니다.");
           throw e;
         }
-        saved("기사의 소속 센터를 저장했습니다.");
+        if (!controller.signal.aborted) saved("기사의 소속 센터를 저장했습니다.");
       });
     }}>
       <fieldset disabled={pending || recheck} className="toolbar">
@@ -147,7 +151,7 @@ function DriverEditor({ profile, driver, centers, close, saved }: Editor & { dri
         <button className="primary" disabled={!choices.length || !canMoveDriver(driver)}>소속 저장</button>
       </fieldset>
       {!choices.length && <p>변경 가능한 센터가 없습니다.</p>}
-      {error && <p role="alert">{error}{recheck && " 창을 닫고 기사 목록을 새로고침하세요."}</p>}
+      {error && <p role="alert">{error}{recheck && " 창을 닫고 기사 목록과 센터 현황을 새로고침하세요."}</p>}
     </form>
   </Dialog>;
 }
@@ -202,11 +206,13 @@ function Centers({ profile, overview = false }: Props & {overview?: boolean}) {
       {drivers.data && (!drivers.data.length ? <p>조건에 맞는 기사가 없습니다.</p> :
         <div className="table-scroll"><table>
           <thead><tr><th>기사</th><th>소속 센터</th><th>상태</th><th>정상 / 고장 적재</th><th>추가 회수 가능</th><th>센터 배정</th></tr></thead>
-          <tbody>{drivers.data.map(d => <tr key={d.driverId}>
+          <tbody>{drivers.data.map((d, index) => !validDriver(d)
+            ? <tr key={"invalid-" + index}><td colSpan={6} role="alert">기사 정보를 확인할 수 없습니다. 목록을 새로고침하세요.</td></tr>
+            : <tr key={d.driverId}>
             <td>{d.driverName}</td><td>{d.centerId ? names.get(d.centerId) ?? d.centerId : "미배정"}</td>
             <td>{d.accountStatus !== "ACTIVE" || d.lockStatus !== "NORMAL" ? "중지 또는 중지 처리 중" : d.isWorking ? "업무 중" : "비활성"}</td>
             <td>{d.normalLoad} / {d.brokenLoad}대</td><td>{d.extraCapacity}대</td>
-            <td><button disabled={!summary?.length || !canMoveDriver(d)} onClick={() => choose(d)}>소속 변경</button></td>
+            <td><button disabled={!summary?.length || !canMoveDriver(d)} onClick={() => choose({ ...d })}>소속 변경</button></td>
           </tr>)}</tbody>
         </table></div>)}
       {drivers.controls}

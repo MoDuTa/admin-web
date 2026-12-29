@@ -7,6 +7,7 @@ const assert = require("node:assert/strict");
 const { chromium } = require("playwright-core");
 const { currentPath, isSession, redisProxy, sessionGateway, checkSessions } = require("./session-browser.cjs");
 const { handleBusiness, checkBusiness } = require("./business-browser.cjs");
+const { handleCenters, checkCenters } = require("./centers-browser.cjs");
 const { handleField, checkField } = require("./field-browser.cjs");
 const { handleStations, checkStations } = require("./stations-browser.cjs");
 const { handleReports, checkReports } = require("./reports-browser.cjs");
@@ -87,7 +88,7 @@ const gateway = http.createServer(async (req, res) => {
   const body = raw && JSON.parse(raw);
   const actor = mock.actor(req);
   const args = { req, url:new URL(req.url, "http://" + host), body, send, actor };
-  if (handleRegion(args) || await handleField(args)) return;
+  if (handleRegion(args) || handleCenters(args) || await handleField(args)) return;
   if (actor && (await handleStations(args) || await handleReports(args) ||
       await handleAssets(args) || await handleBusiness(args))) return;
   calls.push([req.method,req.url]);
@@ -574,6 +575,7 @@ async function run() {
     await checkAssets(checks);
     await checkStations(checks);
     await checkField(checks);
+    await checkCenters(checks);
     await checkReports(checks);
     await checkRegion(checks);
     assert.ok(calls.every(([method,path]) => allowed.has(method + " " + path)));
