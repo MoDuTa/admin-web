@@ -93,7 +93,7 @@ function StaffForm({ profile, edit, onClose, refresh }: {
     } catch (e) {
       if (e instanceof RequestError && e.code === "ADMIN_STAFF_INPUT") {
         setCanResend(true);
-      } else if (e instanceof RequestError && e.code === "ADMIN_STAFF_PENDING") {
+      } else if (e instanceof RequestError && (e.code === "ADMIN_STAFF_PENDING" || e.code === "ADMIN_STAFF_ENDED")) {
         setBlocked(true);
       } else if (uncertain(e) || (receipt && e instanceof RequestError && e.code === "ACC_REISSUE_IN_PROGRESS")) {
         setNotice("처리 결과를 확인하지 못했습니다. 새 요청을 보내기 전에 결과를 다시 확인해 주세요.");
@@ -111,7 +111,12 @@ function StaffForm({ profile, edit, onClose, refresh }: {
     if (!receipt) return;
     setNotice("");
     setCanResend(false);
-    const { data, httpStatus } = await call(profile, receipt.command, receipt.args);
+    const { data, httpStatus } = await call(profile, receipt.command, receipt.args).catch(error => {
+      if (error instanceof RequestError && error.code === "ADMIN_STAFF_ENDED") setBlocked(true);
+      if (error instanceof RequestError && error.code === "ADMIN_STAFF_PENDING")
+        throw new Error("다른 창에서 요청을 처리하고 있습니다. 잠시 후 결과를 다시 확인해 주세요.");
+      throw error;
+    });
     const lookup = staffReceiptResult(httpStatus, data, targetId);
     if (lookup.result === "DONE") {
       await complete(lookup, receipt.args.params?.requestId);
@@ -130,6 +135,7 @@ function StaffForm({ profile, edit, onClose, refresh }: {
       setEnded(true);
       setSubmission(undefined);
     } catch (error) {
+      if (error instanceof RequestError && error.code === "ADMIN_STAFF_ENDED") setBlocked(true);
       if (!(error instanceof RequestError && error.code === "ADMIN_STAFF_WAIT")) setCanResend(false);
       throw error;
     } finally {

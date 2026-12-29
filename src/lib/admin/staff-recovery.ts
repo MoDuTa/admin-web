@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { object, type Profile } from "./access";
 import { accountCommands, sameStaffTarget, staffReceipt, staffReceiptResult, validCredentialResult, type StaffHistory, type StaffPending } from "./accounts";
 import { requestFor, uuid7, type Params } from "./commands";
@@ -11,6 +12,8 @@ type Entry = {
   state: "waiting" | "processing" | "absent" | "done";
   until: number;
   busyUntil?: number;
+  // A manual resubmission reuses the Account request ID but gets a new attempt.
+  attempt?: string;
 };
 
 type Ended = { requestId: string; until: number };
@@ -40,7 +43,11 @@ async function slotFor(id: string, profile: Profile, group: string) {
   function idle() {
     if (entries.some(row => (row.busyUntil ?? 0) > Date.now())) throw new ApiError(409, "ADMIN_STAFF_PENDING");
   }
-  return { entries, ended, save, idle };
+  function retire(entry: Entry) {
+    entries.splice(entries.indexOf(entry), 1);
+    ended.push({ requestId: entry.pending.requestId, until: entry.until });
+  }
+  return { entries, ended, save, idle, retire, expiresAt: profile.expiresAt };
 }
 
 function scope(group: string) {
@@ -59,31 +66,68 @@ function history(book: Book, profile: Profile): StaffHistory {
   return { pending: pending ?? null, ...(others.length && { others }), ...(absent.length && { absent }) };
 }
 
-// Claim before contacting Account. A second tab cannot retire or resubmit
-// this receipt while the first tab is reconciling it. CAS fences late replies.
+// Each renewal uses the ciphertext from our last successful CAS. Stop on a
+// missed lease or a failed write. The final CAS still has to prove ownership.
+async function sendClaimed(book: Book, entry: Entry, send: () => Promise<Payload>) {
+  let stopped = false;
+  let renewal: Promise<void> | undefined;
+  let timer = setTimeout(renew, holdMs / 3);
+  function renew() {
+    const now = Date.now();
+    if (stopped || now >= book.expiresAt || now >= (entry.busyUntil ?? 0) || now >= entry.until) return;
+    entry.busyUntil = Math.min(now + holdMs, entry.until);
+    renewal = book.save().then(() => {
+      if (!stopped) timer = setTimeout(renew, holdMs / 3);
+    }, () => { stopped = true; });
+  }
+  try {
+    return await send();
+  } finally {
+    stopped = true;
+    clearTimeout(timer);
+    await renewal;
+    delete entry.busyUntil;
+  }
+}
+
+// A stalled process may resume after another tab queried the same attempt.
+// Only a validated success may supersede that lookup, never a new submission.
+async function saveCompletion(id: string, profile: Profile, book: Book, entry: Entry) {
+  entry.state = "done";
+  try {
+    await book.save();
+  } catch (error) {
+    if (!(error instanceof ApiError && error.code === "ADMIN_STAFF_PENDING")) throw error;
+    const latest = await slotFor(id, profile, scope(entry.pending.group));
+    const same = latest.entries.find(row => row.pending.requestId === entry.pending.requestId);
+    if (!same || !entry.attempt || same.attempt !== entry.attempt ||
+        latest.entries.some(row => row !== same && (row.busyUntil ?? 0) > Date.now())) throw error;
+    if (same.state === "done") return;
+    same.state = "done";
+    delete same.busyUntil;
+    await latest.save();
+  }
+}
+
 async function reconcile(book: Book, entry: Entry, send: () => Promise<Payload>, ending = false) {
   book.idle();
   const wasDone = entry.state === "done";
   if (!wasDone) entry.state = "waiting";
-  entry.busyUntil = Date.now() + holdMs;
+  entry.busyUntil = Math.min(Date.now() + holdMs, entry.until);
   await book.save();
   let result, status;
   try {
-    result = await send();
+    result = await sendClaimed(book, entry, send);
     status = staffReceiptResult(result.httpStatus, result.data, entry.pending.targetId).result;
     if (wasDone && status === "NOT_RECEIVED") throw new ApiError(502, "ADMIN_RESPONSE");
   } catch (error) {
-    delete entry.busyUntil;
     await book.save();
     throw error;
   }
-  delete entry.busyUntil;
+  // A concurrent Account operation may transiently return PROCESSING.
+  // Pass it through without reopening a locally validated completion.
   entry.state = wasDone || status === "DONE" ? "done" : status === "PROCESSING" ? "processing" : "absent";
-  if (ending && entry.state === "absent") {
-    book.entries.splice(book.entries.indexOf(entry), 1);
-    // Only the original ID and expiry remain to fence stale tabs.
-    book.ended.push({ requestId: entry.pending.requestId, until: entry.until });
-  }
+  if (ending && entry.state === "absent") book.retire(entry);
   await book.save();
   if (ending && entry.state !== "absent") throw new ApiError(409, "ADMIN_STAFF_CHANGED");
   return result;
@@ -98,6 +142,7 @@ export async function staffRecovery(id: string, profile: Profile, input: Record<
   if (confirm === undefined && end === undefined) return history(book, profile);
   const key = end ?? confirm;
   if (typeof key !== "string" || !uuid7.test(key)) invalid();
+  if (book.ended.some(row => row.requestId === key)) throw new ApiError(409, "ADMIN_STAFF_ENDED");
   book.idle();
   const current = book.entries.find(row => row.pending.requestId === key);
   if (!current || current.state !== (end !== undefined ? "absent" : "done"))
@@ -110,7 +155,7 @@ export async function staffRecovery(id: string, profile: Profile, input: Record<
     const spec = requestFor(accountCommands[check.command], profile, check.args);
     await reconcile(book, current, () => authorized(id, profile.context, spec), true);
   } else {
-    book.entries.splice(book.entries.indexOf(current), 1);
+    book.retire(current);
     await book.save();
   }
   return history(book, profile);
@@ -153,8 +198,8 @@ export async function runWithReceipt(id: string, profile: Profile, command: stri
   }
 
   const book = await slotFor(id, profile, scope(pending.group));
-  book.idle();
   if (book.ended.some(row => row.requestId === pending.requestId)) throw new ApiError(409, "ADMIN_STAFF_ENDED");
+  book.idle();
   const fields = Object.entries(input.body ?? {}).sort(([a], [b]) => a.localeCompare(b));
   const fingerprint = staffDigest("input", [pending, fields]);
   const current = book.entries.find(row => row.pending.requestId === pending.requestId);
@@ -165,24 +210,25 @@ export async function runWithReceipt(id: string, profile: Profile, command: stri
   } else if (book.entries.some(row => row.state !== "absent" || sameStaffTarget(row.pending, pending.group, pending.targetId))) {
     throw new ApiError(409, "ADMIN_STAFF_PENDING");
   }
-  const entry: Entry = { pending, fingerprint, state: "waiting", until: Date.now() + recoveryMs,
+  const entry: Entry = { pending, fingerprint, attempt: randomUUID(), state: "waiting", until: Date.now() + recoveryMs,
     busyUntil: Date.now() + holdMs };
   book.entries.unshift(entry);
   await book.save();
   let result;
   try {
-    result = await send();
+    result = await sendClaimed(book, entry, send);
   } catch (error) {
     const rejected = error instanceof ApiError && error.status >= 400 && error.status < 500 &&
       error.status !== 401 && !["ADMIN_CONTEXT","GWY_TENANT_MISMATCH","ACC_RESULT_UNCONFIRMED"].includes(error.code);
     if (rejected && !(current && error.code === "ACC_REISSUE_IN_PROGRESS")) book.entries.shift();
-    else delete entry.busyUntil;
     await book.save();
     throw error;
   }
-  delete entry.busyUntil;
-  if (confirmed(result, pending, input.body?.roleCode)) entry.state = "done";
-  else if (object(result.data) && result.data.result === "PROCESSING") entry.state = "processing";
-  await book.save();
+  if (confirmed(result, pending, input.body?.roleCode)) {
+    await saveCompletion(id, profile, book, entry);
+  } else {
+    if (object(result.data) && result.data.result === "PROCESSING") entry.state = "processing";
+    await book.save();
+  }
   return result;
 }

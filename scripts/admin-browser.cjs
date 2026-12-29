@@ -553,7 +553,7 @@ async function run() {
       "PUT /api/me/account/password", "GET " + tenantDetail, "GET " + currentPath,
     ]);
     await checkSessions({ browser, origin, peer, proxy, mock, internal, rendezvous, watchPage, errors, heading, signedOut });
-    await checkBusiness({ browser, origin, errors, watchPage, heading, workspaceLogin });
+    await checkBusiness({ browser, origin, peer, errors, watchPage, heading, workspaceLogin });
     assert.ok(calls.every(([method,path]) => allowed.has(method + " " + path)));
     assert.equal(refresh, 1);
     assert.deepEqual(errors, []);
