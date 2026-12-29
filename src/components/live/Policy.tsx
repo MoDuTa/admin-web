@@ -5,7 +5,8 @@ import { useSearchParams } from "next/navigation";
 import type { Profile } from "@/lib/admin/access";
 import { call, requestId } from "@/lib/admin/client";
 import {
-  canSave, confirmedSave, followUpIds, localMinute, numbers, policyCommands, readProducts, ruleChange, schedule, statuses, validProducts, validRule,
+  canSave, confirmedSave, confirmedTermsText, followUpIds, localMinute, numbers, policyCommands, readProducts, ruleChange, schedule, statuses,
+  validProducts, validResultContent, validRule,
   type Review, type Rule, type Slot, type Version,
 } from "@/lib/admin/policy";
 import { ProductEditor, Products, ProductTotals } from "./PolicyProducts";
@@ -79,8 +80,7 @@ function validResult(data: Review, profile: Profile) {
     typeof data.isImmediate === "boolean" && Number.isSafeInteger(data.lastChangeNo) &&
     Array.isArray(data.results) && data.results.every(row => row && Object.hasOwn(outcomes, row.outcome) &&
       typeof row.needsConfirmation === "boolean" && Number.isFinite(Date.parse(row.effectiveAt)) &&
-      (row.rule == null || validRule(row.rule)) &&
-      (row.products == null || validProducts(row.products)));
+      validResultContent(row, data.documentType));
 }
 
 function Editor({ profile, group, target, close, refresh }: Props & {
@@ -92,6 +92,7 @@ function Editor({ profile, group, target, close, refresh }: Props & {
   const [drafts, setDrafts] = useState<Follow[]>([]);
   const [checked, setChecked] = useState<Checked>();
   const [saved, setSaved] = useState<Review>();
+  const [termsToCheck, setTermsToCheck] = useState<Review>();
   const [immediate, setImmediate] = useState(!base || (!!products && action === "REGISTER" && !target.version));
   const cancel = action === "CANCEL";
   const editable = !checked || (!cancel && checked.result.isImmediate !== immediate) ||
@@ -158,9 +159,29 @@ function Editor({ profile, group, target, close, refresh }: Props & {
   }
 
   async function save(review: Checked) {
-    const { data, httpStatus } = await call<Review>(profile, command + "Save", { body: review.body, key: review.key });
-    if (httpStatus !== 200 || !validResult(data, profile) || !confirmedSave(data, review.result))
-      throw new Error("저장 결과를 확인할 수 없습니다. 창을 닫고 목록과 버전 상세에서 반영 여부를 확인해 주세요.");
+    let data = termsToCheck;
+    if (!data) {
+      const response = await call<Review>(profile, command + "Save", { body: review.body, key: review.key });
+      data = response.data;
+      if (response.httpStatus !== 200 || !validResult(data, profile) || !confirmedSave(data, review.result))
+        throw new Error("저장 결과를 확인할 수 없습니다. 이미 반영됐을 수 있으니 창을 닫고 목록과 버전 상세에서 반영 여부를 확인해 주세요.");
+    }
+    if (group === "terms") {
+      // The write was acknowledged. Retry only POL-07 if its readback fails.
+      setTermsToCheck(data);
+      const unconfirmed = "저장 결과를 확인할 수 없습니다. 약관 상세를 다시 확인해 주세요. 저장 요청은 다시 보내지 않습니다.";
+      for (const row of data.results) {
+        const versionId = row.versionId;
+        if (!versionId) throw new Error(unconfirmed);
+        const detail = await call<Version>(profile, "termsDetail", { params: { versionId } }).catch(() => null);
+        const follow = review.body.followUps.find(f => f.reservationId === row.reservationId);
+        const original = drafts.find(d => d.reservationId === row.reservationId);
+        const expected = row.outcome === "CANCELLED" ? version : follow ?? review.body;
+        if (!detail || detail.httpStatus !== 200 || !validVersion(detail.data, profile, versionId) ||
+            !confirmedTermsText(row, detail.data, expected?.body, expected?.summary ?? original?.summary))
+          throw new Error(unconfirmed);
+      }
+    }
     setSaved(data);
     refresh();
   }
@@ -233,6 +254,7 @@ function Editor({ profile, group, target, close, refresh }: Props & {
       </>}
       {error && <p role="alert">{error}</p>}
       {saved ? <p role="status">저장 결과를 확인했습니다. 변경 순서 {saved.lastChangeNo}</p> :
+        termsToCheck ? <button className="primary" disabled={pending}>약관 상세 다시 확인</button> :
         <div className="toolbar">
           <button className="primary" disabled={pending}>{editable ? "변경 검토" : "검토 내용 저장"}</button>
           {!editable && drafts.length > 0 && <button type="button" disabled={pending} onClick={() => setChecked(undefined)}>검토 내용 수정</button>}

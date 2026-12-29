@@ -44,8 +44,8 @@ export type Review = {
   conflicts?: { conflictType: string; reservationId?: string }[];
   results: { outcome: "REGISTERED" | "REPLACED" | "CANCELLED" | "RECALCULATED" | "KEPT";
     status: keyof typeof statuses; changeKind: string; changeNo?: number | null; versionId?: string | null;
-    products?: Product[]; reservationId?: string | null; previousVersionId?: string | null; needsConfirmation: boolean;
-    body?: string; summary?: string; effectiveAt: string; minEffectiveAt?: string; noticeAction?: string; rule?: Rule }[];
+    products?: Product[] | null; reservationId?: string | null; previousVersionId?: string | null; needsConfirmation: boolean;
+    body?: string; summary?: string; effectiveAt: string; minEffectiveAt?: string; noticeAction?: string; rule?: Rule | null }[];
 };
 
 export const numbers = {
@@ -203,6 +203,49 @@ export function canSave(result: Review, confirmed: string[] = []) {
 
 type Result = Review["results"][number];
 
+const ruleKeys = [...Object.keys(numbers), "refundType"] as (keyof Rule)[];
+
+export function validResultContent(row: Result, document: Review["documentType"]) {
+  if (document === "TERMS") return row.rule == null && row.products == null &&
+    (row.body == null || isText(row.body)) && (row.summary == null || isText(row.summary));
+  const rule = row.rule;
+  return isText(row.body) && isText(row.summary) && !!rule && validRule(rule) &&
+    ruleKeys.every(key => Object.hasOwn(rule, key)) &&
+    rule.monthlyOperatingHours.every((slot, i, slots) => !i || slots[i - 1].month < slot.month) &&
+    validProducts(row.products);
+}
+
+function sameContent(row: Result, preview: Result, document: Review["documentType"]) {
+  if (!validResultContent(row, document) || !validResultContent(preview, document) ||
+      row.body !== preview.body || row.summary !== preview.summary) return false;
+  if (document === "TERMS") return true;
+  const a = row.rule, b = preview.rule;
+  if (!a || !b || !row.products || !preview.products || row.products.length !== preview.products.length ||
+      ruleKeys.some(key => a[key] !== b[key]) || a.monthlyOperatingHours.length !== b.monthlyOperatingHours.length)
+    return false;
+  // Monthly slots are specified in ascending month order. Products are identified by code.
+  for (const [index, slot] of a.monthlyOperatingHours.entries()) {
+    const other = b.monthlyOperatingHours[index];
+    if (slot.month !== other.month || slot.isClosed !== other.isClosed ||
+        slot.startTime !== other.startTime || slot.endTime !== other.endTime) return false;
+  }
+  const byCode = new Map(preview.products.map(product => [product.productCode, product]));
+  return row.products.every(product => {
+    const other = byCode.get(product.productCode);
+    return !!other && product.productName === other.productName && product.productType === other.productType &&
+      product.price === other.price && product.rideMinutes === other.rideMinutes &&
+      product.validityDays === other.validityDays && product.saleStatus === other.saleStatus;
+  });
+}
+
+// POL-08/09 omit the text. Confirm the saved version from POL-07 against the
+// exact reviewed submission, including the full body sent for ADD.
+export function confirmedTermsText(row: Result, detail: Version, body: unknown, summary: unknown) {
+  return detail.versionId === row.versionId && detail.reservationId === row.reservationId &&
+    isText(body) && isText(summary) && detail.body === body && detail.summary === summary &&
+    (row.body == null || row.body === body) && (row.summary == null || row.summary === summary);
+}
+
 // Only the direct registration gets a new reservation ID on save. An immediate
 // registration has no reservation and each call uses the server's current time.
 function resultKey(row: Result) {
@@ -239,7 +282,8 @@ export function confirmedSave(data: Review, reviewed: Review) {
   for (const row of data.results) {
     const key = resultKey(row);
     const preview = expected.get(key);
-    if (!preview || !id(row.versionId) || !sameResult(row, preview, data.isImmediate)) return false;
+    if (!preview || !id(row.versionId) || !sameResult(row, preview, data.isImmediate) ||
+        !sameContent(row, preview, data.documentType)) return false;
     expected.delete(key);
     if (row.outcome === "KEPT") {
       if (row.changeNo != null) return false;

@@ -156,6 +156,13 @@ test("첫 기본 정책의 빈 요금은 조회만 허용하고 이용권을 하
   rejects("termsReview",central,{body:{...initial,...base,...at,effectiveAt:"2027-02-30T11:20:00+09:00"}});
 });
 
+const fullRule = {...fare,refundDays:7,refundType:"NONE",monthlyOperatingHours:[
+  {month:2,startTime:"08:00",endTime:"24:00"},{month:12,isClosed:true},
+]};
+const daily = {...pass,price:1000};
+const weekly = {...pass,productCode:"WEEK",productName:"7일권",price:5000,validityDays:7};
+const content = {body:"운영 정책 원문",summary:"요금 변경",rule:fullRule,products:[daily,weekly]};
+
 const number = n => "0193d4e7-1da0-7fa4-a501-" + String(n).padStart(12,"0");
 const planned = {status:"PLANNED",...at,needsConfirmation:false,changeNo:null,versionId:null};
 const registration = {...planned,outcome:"REGISTERED",reservationId:null};
@@ -168,13 +175,13 @@ const replaced = {...replacement,versionId:number(6),changeNo:4};
 const stored = {...reviewed,lastChangeNo:4,results:[registered,replaced]};
 
 test("약관·정책·상품 저장은 검토한 시행 방식과 실제 저장 버전·변경 순서를 확인한다",()=>{
-  const review={...reviewed,documentType:"LOCAL",tenantId:"017",results:[replacement,unchanged]};
+  const review={...reviewed,documentType:"LOCAL",tenantId:"017",results:[{...replacement,...content},{...unchanged,...content}]};
   const saved={...review,lastChangeNo:4};
-  const changed={...replacement,versionId:id,changeNo:4};
-  const kept=unchanged;
+  const changed={...replacement,...content,versionId:id,changeNo:4};
+  const kept={...unchanged,...content};
   const result={...saved,results:[changed,kept]};
   assert.ok(confirmedSave(result,review));
-  assert.ok(confirmedSave({...review,results:[kept]},{...review,results:[unchanged]}));
+  assert.ok(confirmedSave({...review,results:[kept]},{...review,results:[{...unchanged,...content}]}));
   for(const invalid of [{isImmediate:true},{lastChangeNo:5},{isSavable:true},{conflicts:[]},{results:[]},
     {results:[{...changed,versionId:null}]},{results:[{...changed,changeNo:null}]},
     {results:[{...changed,changeNo:2}],lastChangeNo:2},{results:[changed,changed]},
@@ -207,7 +214,7 @@ test("누락·중복·무관한 예약이나 검토와 다른 처리 결과는 �
 
 test("취소·유지·재계산은 기존 예약과 버전 번호를 모두 보존한다",()=>{
   for(const outcome of ["CANCELLED","KEPT","RECALCULATED"]) {
-    const row = {...unchanged,outcome,status:outcome==="CANCELLED"?"CANCELLED":"PLANNED"};
+    const row = {...unchanged,...content,outcome,status:outcome==="CANCELLED"?"CANCELLED":"PLANNED"};
     const review = {...reviewed,documentType:"LOCAL",tenantId:"017",results:[row]};
     const changeNo = outcome==="KEPT"?null:3;
     const saved = {...review,lastChangeNo:changeNo??2,results:[{...row,changeNo}]};
@@ -297,5 +304,82 @@ test("POL-14 판매 중인 상품의 신규 인상 예약과 기존 인상 예�
     assert.equal(review.body.products[0].price,price);
     assert.equal(review.body.targetReservationId,action==="REPLACE"?reservation:undefined);
     assert.deepEqual(request("productSave",local,{key,body}).body,review.body);
+  }
+});
+
+function localSave(delta,preview=content) {
+  const review = {...reviewed,documentType:"LOCAL",tenantId:"017",results:[{...registration,...preview}]};
+  const saved = {...review,lastChangeNo:3,results:[{...registered,...content,...delta}]};
+  return confirmedSave(saved,review);
+}
+
+test("상품 검토가 1,000원이고 저장 응답이 1,000,000원이면 완료로 인정하지 않는다",()=>{
+  assert.equal(localSave({products:[{...daily,price:1000000},weekly]}),false);
+});
+
+test("상품 코드로 대조하되 이름·종류·이용시간·유효기간·판매 상태와 자료형도 일치해야 한다",()=>{
+  for(const delta of [{productCode:"OTHER"},{productName:"다른 상품"},{productType:"MONTH"},
+    {rideMinutes:10},{validityDays:10},{saleStatus:"STOPPED"},{price:"1000"},{validityDays:true}]) {
+    assert.equal(localSave({products:[{...daily,...delta},weekly]}),false);
+  }
+  assert.ok(localSave({products:[weekly,daily]}));
+});
+
+test("상품 구성의 누락·추가·중복은 검토와 저장 어느 쪽에 있어도 거절한다",()=>{
+  for(const products of [null,undefined,{},[daily],[weekly,weekly],[daily,weekly,{...daily,productCode:"OTHER"}]]) {
+    assert.equal(localSave({products}),false);
+    assert.equal(localSave({}, {...content,products}),false);
+  }
+  assert.equal(localSave({products:[daily,daily]}, {...content,products:[daily,daily]}),false);
+});
+
+test("운영 규칙의 요금·환불·도난·분실과 월별 운영시간 변경을 확인한다",()=>{
+  const [feb,dec] = fullRule.monthlyOperatingHours;
+  for(const delta of [{chargeUnitMinutes:2},{unitFee:2},{graceMinutes:5},{feeCap:0},{lossHours:24},
+    {theftHours:5},{refundDays:8},{refundType:"PRORATED"},{monthlyOperatingHours:[dec,feb]},
+    {monthlyOperatingHours:[{...feb,startTime:"07:00"},dec]},{monthlyOperatingHours:[feb]},
+    {monthlyOperatingHours:[feb,{month:12,startTime:"00:00",endTime:"24:00"}]}]) {
+    assert.equal(localSave({rule:{...fullRule,...delta}}),false);
+  }
+  assert.ok(localSave({rule:{...fare,
+    refundType:"NONE",refundDays:7,monthlyOperatingHours:fullRule.monthlyOperatingHours}}));
+});
+
+test("검토 및 저장 응답 모두에서 운영 정책의 본문·요약·규칙·상품을 검증한다",()=>{
+  for(const delta of [{body:"운영 정책 원문 "},{summary:"변경"},{rule:null},{products:null},{body:1},{summary:undefined}])
+    assert.equal(localSave(delta),false);
+  for(const delta of [{body:undefined},{rule:null},{products:undefined},{summary:1}])
+    assert.equal(localSave(delta,{...content,...delta}),false);
+});
+
+test("약관 원문 또는 요약만 달라진 응답과 후속 예약 원문 변경도 거절한다",()=>{
+  const text = {body:"서비스 약관",summary:"개정"};
+  const review = {...reviewed,results:[{...registration,...text},{...replacement,...text}]};
+  const save = (a,b) => confirmedSave({...stored,results:[{...registered,...text,...a},{...replaced,...text,...b}]},review);
+  assert.ok(save({},{}));
+  assert.equal(save({body:"서비스 약관 "},{}),false);
+  assert.equal(save({summary:"다른 요약"},{}),false);
+  assert.equal(save({},{body:"다른 약관"}),false);
+  assert.equal(save({},{summary:undefined}),false);
+});
+
+test("신규 예약 번호와 즉시 적용 시각은 달라져도 동일한 운영 정책 내용만 승인한다",()=>{
+  assert.ok(localSave({}));
+  const direct = {...registration,...content,status:"ACTIVE"};
+  const review = {...reviewed,documentType:"LOCAL",tenantId:"017",isImmediate:true,results:[direct]};
+  const created = {...direct,effectiveAt:"2027-01-31T03:04:05+09:00",changeNo:3,versionId:id};
+  assert.ok(confirmedSave({...review,lastChangeNo:3,results:[created]},review));
+  assert.equal(confirmedSave({...review,lastChangeNo:3,results:[{...created,summary:"다른 요약"}]},review),false);
+});
+
+test("약관 응답에 본문이 없을 때 POL-07의 버전·예약과 검토한 전체 원문·요약을 재확인한다",()=>{
+  const {confirmedTermsText} = require("../../src/lib/admin/policy.ts");
+  for (const row of [registered,replaced,{...unchanged,outcome:"CANCELLED"},{...registered,reservationId:null}]) {
+    const detail = {versionId:row.versionId,reservationId:row.reservationId,body:"기존 약관과 추가 내용",summary:"변경"};
+    const match = delta => confirmedTermsText(row,{...detail,...delta},detail.body,detail.summary);
+    assert.ok(match({}));
+    for (const delta of [{body:"추가 내용"},{summary:"불일치"},{summary:null},{versionId:number(18)},{reservationId:number(19)}])
+      assert.equal(match(delta),false);
+    assert.equal(confirmedTermsText({...row,body:"다른 원문"},detail,detail.body,detail.summary),false);
   }
 });

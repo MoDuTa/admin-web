@@ -132,6 +132,7 @@ async function handleAccounts({ req, url, actor, body, send }) {
 }
 
 let termsRetryKey;
+let termsDirectReads = 0;
 function handlePolicy({ req, url, actor, body, send }) {
   const local = !!actor.data.tenantId;
   const prefix = local ? "/api/admin/policy/" : "/api/central/policy/";
@@ -152,6 +153,16 @@ function handlePolicy({ req, url, actor, body, send }) {
       body:"후속 예약 원문",summary:"후속 약관",lastChangeNo:1}});
     return true;
   }
+  if (req.method === "GET" && saved.has("terms") && ["terms-versions/"+id(11),"terms-versions/"+id(22)].includes(resource)) {
+    // As in POL-08/09 the terms results omit text. POL-07 returns the saved versions.
+    const submitted = reviews.get("terms");
+    const direct = resource.endsWith(id(11));
+    const text = direct ? submitted : submitted.followUps[0];
+    const summary = direct && ++termsDirectReads === 1 ? "다른 요약" : text.summary;
+    send({data:{...row,versionId:direct?id(11):id(22),reservationId:direct?id(12):id(20),
+      status:"PLANNED",isCurrent:false,body:text.body,summary,changeNo:direct?2:3,lastChangeNo:3}});
+    return true;
+  }
   if (req.method === "GET" && resource === group+"-versions/"+row.versionId) {
     send({data:{...row,body:"서비스 본문",lastChangeNo:1,...(local && {products:[],rule})}});
     return true;
@@ -167,7 +178,9 @@ function handlePolicy({ req, url, actor, body, send }) {
   if (kind === "policy") assert.equal(body.rule.unitFee, 200);
   const effectiveAt = body.effectiveAt ?? stamp;
   const result = {outcome:"REGISTERED",effectiveAt,needsConfirmation:false,status:body.effectiveAt?"PLANNED":"ACTIVE",
-    reservationId:null,versionId:null,changeNo:null,changeKind:body.changeKind??"INITIAL"};
+    reservationId:null,versionId:null,changeNo:null,changeKind:body.changeKind??"INITIAL",
+    ...(local ? {body:body.body??"서비스 본문",summary:body.summary??row.summary,
+      rule:body.rule??rule,products:body.products??[]} : {rule:null,products:null})};
   const follow = body.followUps[0];
   const later = {reservationId:id(20),previousVersionId:id(21),versionId:follow?null:id(21),
     outcome:follow?"REPLACED":"KEPT",status:"PLANNED",needsConfirmation:!follow,changeNo:null,
@@ -180,7 +193,8 @@ function handlePolicy({ req, url, actor, body, send }) {
       const applies = Date.parse(body.effectiveAt) < Date.now()+60*86400000;
       const conflicts = [];
       if (applies !== !!follow) conflicts.push({conflictType:"FOLLOW_UP_UNCONFIRMED",reservationId:id(20)});
-      const results = applies ? [result,{...later,body:"후속 예약 원문",summary:"기존 예약"}] : [result];
+      const results = applies ? [result,{...later,body:"후속 예약 원문",summary:"기존 예약",
+        ...(local && {rule,products:[]})}] : [result];
       send({data:{...data,lastChangeNo:1,isSavable:!conflicts.length,conflicts,results}});
       return true;
     }
@@ -524,8 +538,13 @@ async function checkDocument(page, kind) {
     await dialog(page).getByText(/저장 결과를 확인할 수 없습니다/).waitFor();
     assert.equal(await dialog(page).getByText(/저장 결과를 확인했습니다/).count(),0);
     await click(dialog(page),"검토 내용 저장");
+    await dialog(page).getByText(/약관 상세를 다시 확인해 주세요/).waitFor();
+    assert.equal(await dialog(page).getByText(/저장 결과를 확인했습니다/).count(),0);
+    assert.equal(await button(dialog(page),"검토 내용 저장").count(),0);
+    await click(dialog(page),"약관 상세 다시 확인");
   }
   await dialog(page).getByText(/저장 결과를 확인했습니다/).waitFor();
+  if (terms) assert.equal(termsDirectReads,2);
   assert.ok(saved.has(kind));
   await checkLayout(page);
   await click(dialog(page),"닫기");
