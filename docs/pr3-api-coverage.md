@@ -18,6 +18,16 @@
 
 검증 중 [#352](https://github.com/MoDuTa/backend/pull/352)가 병합돼 [develop a6c5676](https://github.com/MoDuTa/backend/compare/2abea69d9f24ae0d4e189f7e0577ab8c5461dfea...a6c567666926643e055b50d196b8122a31cadf8a)까지 총 9건을 확인했다. 대여 요청·단말 증거 관련 명세와 DB 설명 변경으로, 추가된 관리자 Controller나 RNT-14~16·30·33 계약 변경은 없다. 위 미병합 4건은 같은 시점에 모두 열려 있었다.
 
+### PR #17 리뷰 시점
+
+[백엔드 563b67b](https://github.com/MoDuTa/backend/compare/a6c567666926643e055b50d196b8122a31cadf8a...563b67b93c5e062016de16c781121e3799e74be3)까지 재확인했다. 추가된 [#433](https://github.com/MoDuTa/backend/pull/433)은 1년이 지난 대여와 조회 기간에 대한 명세 변경이다. 검증 중 병합된 [#422](https://github.com/MoDuTa/backend/pull/422)까지 [추가 대조](https://github.com/MoDuTa/backend/compare/563b67b93c5e062016de16c781121e3799e74be3...6aea49e671869fae00e6939b7b50f5c2b56aa1fd)했다. 이관 회원 보관·파기 기준은 아래 관리자 계약을 변경하지 않는다. 이번 수정은 기존 관리자 명령을 재사용하며 101개 명령과 메서드·경로 조합 99개를 유지한다.
+
+| 기존 API | 이번 검증 기준 |
+|---|---|
+| [BIK-20·03](pr3-assets.md) | 미확인 차단은 입력 고정 후 동일 키로 확인한다. 성공 시 목록과 동일 자전거 상세를 갱신한다. |
+| [BIK-10~12, FOP-02·05·06](pr3-field-ops.md) | 불완전한 센터 원장 수정 차단, 저장 직전 대상 센터와 기사 상태 재확인. 조회와 PATCH 사이의 경쟁은 조건부 변경 계약이 필요하다. |
+| [RPT-05·06·09·10](pr3-reports.md) | 최초 요청·결정 이력·수락 결과의 반납 대여소 대조. 서버의 정기 재확인과 관리자의 수동 조회를 구분한다. |
+
 ## 지역 상태와 화면 처리
 
 | Gateway 결과 | 관리자 웹 처리 |

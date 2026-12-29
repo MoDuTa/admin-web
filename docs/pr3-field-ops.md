@@ -2,7 +2,7 @@
 
 ## 화면과 권한
 
-[관리자 웹 develop 085bc77](https://github.com/MoDuTa/admin-web/commit/085bc77aad0869738c1ef89d6a1e7b4024a007bb)을 기준으로 [백엔드 develop a6c56766](https://github.com/MoDuTa/backend/tree/a6c567666926643e055b50d196b8122a31cadf8a)의 [FieldOps 명세](https://github.com/MoDuTa/backend/blob/a6c56766/docs/field-ops/FieldOps_API명세서.md), [Bike 명세](https://github.com/MoDuTa/backend/blob/a6c56766/docs/bike/Bike_API명세서.md), [Gateway 경로](https://github.com/MoDuTa/backend/blob/a6c56766/gateway/src/main/resources/routes.yaml)와 실제 Controller를 대조했다. 화면 번호는 관리자 설계 기준이며 [기존 화면 대조표](figma-coverage.md)의 센터·차량 화면은 현재 메뉴의 센터·기사 관할에서 제공한다.
+[관리자 웹 develop 085bc77](https://github.com/MoDuTa/admin-web/commit/085bc77aad0869738c1ef89d6a1e7b4024a007bb)을 기준으로 [백엔드 develop 563b67b9](https://github.com/MoDuTa/backend/tree/563b67b93c5e062016de16c781121e3799e74be3)의 [FieldOps 명세](https://github.com/MoDuTa/backend/blob/563b67b9/docs/field-ops/FieldOps_API명세서.md), [Bike 명세](https://github.com/MoDuTa/backend/blob/563b67b9/docs/bike/Bike_API명세서.md), [Gateway 경로](https://github.com/MoDuTa/backend/blob/563b67b9/gateway/src/main/resources/routes.yaml)와 실제 Controller를 대조했다. 화면 번호는 관리자 설계 기준이며 [기존 화면 대조표](figma-coverage.md)의 센터·차량 화면은 현재 메뉴의 센터·기사 관할에서 제공한다.
 
 | 화면 | 실제 경로 | 제공 범위 |
 |---|---|---|
@@ -37,9 +37,17 @@
 - 권역 저장과 [출발 시간 변경](https://github.com/MoDuTa/backend/pull/288) 직전에 기존 상태를 다시 읽는다. 다른 사용자의 변경을 발견하면 덮어쓰지 않고 재확인을 안내한다. `FOP_REGION_DUPLICATED` 등 서버 판정에 따르며, 두 API 모두 조건부 버전 입력이 없어 조회와 저장 사이의 동시 변경 방지까지 필요하면 백엔드 협의가 필요하다.
 - 기사 계정이 활성이고 잠금이 없으며 업무 중이 아니고 정상·고장 적재가 모두 0일 때 다른 사용 중 센터를 선택할 수 있다. 진행 중 스캔과 보류 적재는 서버의 `FOP_DRIVER_BUSY` 판정을 따른다. 결과가 불분명하면 다시 조회한다.
 
+## 센터 원장과 기사 소속 변경 전 확인
+
+- [원장 행 검증](../src/lib/admin/field.ts)은 BIK-10의 UUIDv7 센터 번호, 세션과 일치하는 소속, 공백이 아닌 센터명·주소, 좌표 범위와 정밀도, `ENABLED` 또는 `DISABLED` 상태, 양의 정수 버전을 요구한다. 불완전한 행은 상태를 추측하지 않고 **다시 조회**를 표시한다. 해당 행에 상세·수정 버튼을 제공하지 않으며 함께 조회된 정상 센터의 수정은 유지한다.
+- BIK-11 등록 기본 상태는 서버가 정한다. BIK-12는 기존 버전과 변경 사유 및 바뀐 값만 보낸다. 사용 중지 센터의 주소만 바꾸면 `useStatus`를 전송하지 않고, 변경 응답에서도 사용 중지 상태와 증가한 버전을 확인한다.
+- [기사 변경 처리](../src/lib/admin/driver-move.ts)는 수정창을 열 때의 기사 정보를 유지한다. 저장 시 FOP-02로 선택 센터의 상세·번호·이름·사용 가능 상태를 검증한다. 이어 [FOP-05 목록](https://github.com/MoDuTa/backend/blob/563b67b/services/field-ops/src/main/java/com/moduta/fieldops/application/admin/ListDrivers.java)을 `size=50`으로 조회한다. 기사 번호 검색은 제공되지 않는다. 소속·업무 변경을 가리지 않도록 필터를 제외하고 직전 커서를 따라 정확히 같은 `driverId`를 찾는다.
+- 기존 소속(미배정 포함)이 달라지거나 계정·잠금·업무 상태, 정상·고장 적재, 추가 회수 가능량을 확인할 수 없으면 변경을 중단한다. 조회 실패, 기사 누락, 손상된 응답과 반복 커서에서도 PATCH를 보내지 않는다. 정상일 때만 FOP-06으로 새 `centerId`를 보내고 응답의 기사·센터 번호가 일치하면 기사 목록과 센터 현황을 갱신한다.
+- [AssignDriver](https://github.com/MoDuTa/backend/blob/563b67b/services/field-ops/src/main/java/com/moduta/fieldops/application/admin/AssignDriver.java)는 행 잠금 후 활동·적재 등을 검증하지만 기존 소속을 조건으로 받지 않는다. 마지막 조회와 변경 사이에 다른 관리자가 저장할 수 있다. 이 구간까지 보호하려면 백엔드에서 미배정까지 포함한 기대 소속 또는 버전과 실제 값을 같은 트랜잭션에서 대조하는 계약이 필요하다. 현재 요청에 임의 필드를 넣지 않았다.
+
 ## 명세와 실제 Controller의 차이
 
-[FieldOpsAdminController](https://github.com/MoDuTa/backend/blob/a6c56766/services/field-ops/src/main/java/com/moduta/fieldops/api/admin/FieldOpsAdminController.java)는 01~06·41·42만 제공한다. Bike의 [CenterController](https://github.com/MoDuTa/backend/blob/a6c56766/services/bike/src/main/java/com/moduta/bike/api/admin/CenterController.java)는 10~12만 처리한다. 아래 경로는 Gateway의 RT-GWY-43·52에 포함되지만 실제 관리자용 매핑이 없어 명령으로 등록하지 않았다. 명세상의 작업을 실제로 수행하거나 성공으로 모의 표시하지 않는다.
+[FieldOpsAdminController](https://github.com/MoDuTa/backend/blob/563b67b9/services/field-ops/src/main/java/com/moduta/fieldops/api/admin/FieldOpsAdminController.java)는 01~06·41·42만 제공한다. Bike의 [CenterController](https://github.com/MoDuTa/backend/blob/563b67b9/services/bike/src/main/java/com/moduta/bike/api/admin/CenterController.java)는 10~12만 처리한다. 아래 경로는 Gateway의 RT-GWY-43·52에 포함되지만 실제 관리자용 매핑이 없어 명령으로 등록하지 않았다. 명세상의 작업을 실제로 수행하거나 성공으로 모의 표시하지 않는다.
 
 | API | 명세상 경로 | 대기 중인 기능과 적용 조건 |
 |---|---|---|
@@ -59,16 +67,16 @@
 | [FieldOps #372](https://github.com/MoDuTa/backend/pull/372) | 미병합. FOP-30~32는 배송기사 앱의 회수 스캔·센터 입고·미발견 보고다. 관리자 단건 배정 FOP-11과 오프라인 입고 FOP-13은 별도 구현을 기다린다. |
 | [Bike #389](https://github.com/MoDuTa/backend/pull/389) | 미병합. 센터 정비 완료 제출과 입고번호별 결과 재조회를 다룬다. 병합 후 BIK-08·09·21 각각의 관리자 경로, 부분 해결, 응답 유실 후 동일 제출 조회를 확인한다. |
 
-[Prediction #323](https://github.com/MoDuTa/backend/pull/323)은 재고·이용 기록과 대여소 사본을 다룬다. [PRD-02~04](https://github.com/MoDuTa/backend/blob/a6c56766/docs/prediction/Prediction_API명세서.md)는 각각 지자체, 행안부, ROOT가 쓰는 GET `/api/admin/prediction/stations`, `/api/central/prediction/stations`, `/api/ops/prediction/stations`다. 세 Controller는 확인되지 않았다. L-15의 [좌표 기반 분포도](pr3-stations.md)에서 연동 준비를 안내하고 PRD-02 계약 검사로 예측 제외와 불가, 포화·적정·부족을 구분했다. 현재 재고로 임의의 예측 단계를 정하지 않는다. FOP-07의 배정 판단과 PRD-02의 예측 단계도 따로 처리한다. [#377](https://github.com/MoDuTa/backend/pull/377)은 기사 위치 전송 보호 관련 문서 변경이다. 이 화면은 기사 위치를 수집하지 않는다.
+[Prediction #323](https://github.com/MoDuTa/backend/pull/323)은 재고·이용 기록과 대여소 사본을 다룬다. [PRD-02~04](https://github.com/MoDuTa/backend/blob/563b67b9/docs/prediction/Prediction_API명세서.md)는 각각 지자체, 행안부, ROOT가 쓰는 GET `/api/admin/prediction/stations`, `/api/central/prediction/stations`, `/api/ops/prediction/stations`다. 세 Controller는 확인되지 않았다. L-15의 [좌표 기반 분포도](pr3-stations.md)에서 연동 준비를 안내하고 PRD-02 계약 검사로 예측 제외와 불가, 포화·적정·부족을 구분했다. 현재 재고로 임의의 예측 단계를 정하지 않는다. FOP-07의 배정 판단과 PRD-02의 예측 단계도 따로 처리한다. [#377](https://github.com/MoDuTa/backend/pull/377)은 기사 위치 전송 보호 관련 문서 변경이다. 이 화면은 기사 위치를 수집하지 않는다.
 
 ## 지역 업무 중단
 
-[Gateway #374](https://github.com/MoDuTa/backend/pull/374)의 검증 기준과 [지역 경로 구현](https://github.com/MoDuTa/backend/blob/a6c56766/gateway/src/main/java/com/moduta/gateway/route/Destinations.java)을 따른다. `ACTIVE`에서는 평소대로 처리한다. `404 GWY_TENANT_NOT_FOUND`이면 지자체 정보 확인을, `410 GWY_TENANT_REMOVED`이면 소속 지자체 운영 상태 확인을 안내한다. `BLOCKED`와 `REMOVED`는 같은 410을 반환하므로 구분해 표시하지 않는다.
+[Gateway #374](https://github.com/MoDuTa/backend/pull/374)의 검증 기준과 [지역 경로 구현](https://github.com/MoDuTa/backend/blob/563b67b9/gateway/src/main/java/com/moduta/gateway/route/Destinations.java)을 따른다. `ACTIVE`에서는 평소대로 처리한다. `404 GWY_TENANT_NOT_FOUND`이면 지자체 정보 확인을, `410 GWY_TENANT_REMOVED`이면 소속 지자체 운영 상태 확인을 안내한다. `BLOCKED`와 `REMOVED`는 같은 410을 반환하므로 구분해 표시하지 않는다.
 
 두 오류에서 해당 화면의 목록·상세와 편집창을 닫고 진행 중인 조회를 취소한다. 늦게 도착한 결과를 무시하고 추가 조회와 변경을 중단한다. 저장 중이면 이용 재개 후 최신 상태를 먼저 확인하도록 안내한다. 로그인은 유지하며 경로·대상 404, 권한·소속·준비 상태 403, 일시 장애와 시간 초과는 [별도로 처리한다](pr3-assets.md#gateway-오류-구분).
 
 ## 검증
 
-- `node --test scripts/tests/field.test.cjs` 19건 통과. 기존 역할·요청·기사 제한·출발 시간 등 9건, FOP-07·09·11·13·17, BIK-09, PRD-02의 계약 전용 검사 7건, FOP-01~03의 중복·손상 응답 거절 3건이다.
+- `scripts/tests/field.test.cjs` 22건(기존 19건과 원장 검증 3건), `scripts/tests/driver-move.test.cjs` 20건을 통과했다. `scripts/centers-browser.cjs`에서 원장 이상 행의 수정 제한과 정상 행 주소 수정, 재조회 후 복구를 검사한다. 기사 변경 전 실패 시 PATCH 0회, 정상 중복 클릭 시 1회도 확인한다.
 - `scripts/field-browser.cjs`는 1440px 지자체 대표와 390px 일반 담당자로 서로 다른 지자체를 확인한다. 센터 등록·수정, 권역 저장과 대여소 참조, 잘못된 행정구역 응답 시 저장 차단과 재조회 후 배정 유지, 기사 소속 변경, 출발 시간 저장과 준비 상태를 검사한다. 모의 Gateway 실행 결과는 [진행 기록](admin-web-progress.md)에 기록한다.
 - 실제 Gateway 지역 전환과 운영 AWS 검증은 남아 있다. 서비스 연동 시 EV-BIK-02 사본 도착 지연, STN-18 관할표, 동시 저장 충돌, 기사 업무 시작 경합 및 출발 시간 설정 후 재계산을 확인한다.

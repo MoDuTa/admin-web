@@ -2,7 +2,7 @@
 
 [업무 명령 집계와 검증 기준](pr3-api-coverage.md) · [대여소·지도·비콘](pr3-stations.md) · [센터·정비](pr3-field-ops.md) · [신고·반납 보정](pr3-reports.md)
 
-관리자 웹 [develop 085bc77](https://github.com/MoDuTa/admin-web/commit/085bc77aad0869738c1ef89d6a1e7b4024a007bb)과 백엔드 [develop a6c56766](https://github.com/MoDuTa/backend/tree/a6c567666926643e055b50d196b8122a31cadf8a)를 기준으로 한다. [이전 대조 이후 변경](https://github.com/MoDuTa/backend/compare/5a5ebedf2b979fc3c79334b30a59417d4d59eee2...a6c567666926643e055b50d196b8122a31cadf8a)에서 자전거·단말·시뮬레이터의 관리자 경로는 그대로 유지됐다.
+관리자 웹 [develop 085bc77](https://github.com/MoDuTa/admin-web/commit/085bc77aad0869738c1ef89d6a1e7b4024a007bb)과 백엔드 [develop 563b67b9](https://github.com/MoDuTa/backend/tree/563b67b93c5e062016de16c781121e3799e74be3)를 기준으로 한다. [이전 대조 이후 변경](https://github.com/MoDuTa/backend/compare/5a5ebedf2b979fc3c79334b30a59417d4d59eee2...563b67b93c5e062016de16c781121e3799e74be3)에서 자전거·단말·시뮬레이터의 관리자 경로는 그대로 유지됐다.
 
 ## 화면과 접근 범위
 
@@ -17,7 +17,7 @@
 
 ## 자산 관리
 
-[BIK 명세](https://github.com/MoDuTa/backend/blob/a6c56766/docs/bike/Bike_API명세서.md), [기능 명세](https://github.com/MoDuTa/backend/blob/a6c56766/docs/bike/Bike_기능명세서.md), [Gateway RT-GWY-52·53](https://github.com/MoDuTa/backend/blob/a6c56766/gateway/src/main/resources/routes.yaml), Bike 서비스의 요청·조회 모델과 Controller를 대조했다. 아래 8개는 웹과 서버 매핑이 있으며 로컬 모의 Gateway 및 단위 검사로 확인했다. 실제 서비스와 단말 연동은 미검증이다.
+[BIK 명세](https://github.com/MoDuTa/backend/blob/563b67b9/docs/bike/Bike_API명세서.md), [기능 명세](https://github.com/MoDuTa/backend/blob/563b67b9/docs/bike/Bike_기능명세서.md), [Gateway RT-GWY-52·53](https://github.com/MoDuTa/backend/blob/563b67b9/gateway/src/main/resources/routes.yaml), Bike 서비스의 요청·조회 모델과 Controller를 대조했다. 아래 8개는 웹과 서버 매핑이 있으며 로컬 모의 Gateway 및 단위 검사로 확인했다. 실제 서비스와 단말 연동은 미검증이다.
 
 | API | Method와 Gateway 경로 | 명령 | 서버와 화면 동작 |
 |---|---|---|---|
@@ -36,9 +36,18 @@
 - 연결은 설정 완료 확인 및 32바이트 공개키를 표준 Base64로 받는다. 교체 시 기존 연결 번호와 사유가 필요하다. 일반 교체 제한 시각과 영구 차단의 영향을 안내한다. 장치 설정 완료·실제 대여 가능 여부는 별도로 확인한다. [지역 간 단말 이전 기준 #268](https://github.com/MoDuTa/backend/pull/268)과 [자전거 일괄 등록 #329](https://github.com/MoDuTa/backend/pull/329)의 내부 작업은 별도다.
 - 고장 관련 신고는 자전거 번호로 RPT-04를 검색한다. 자전거의 센터 변경, 임의로 만든 GPS 경로와 전체 정비·스캔 이력은 제공하지 않는다.
 
+### 사고 단말 차단과 결과 확인
+
+[환우님 의견](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082217162)과 [CodeRabbit 의견](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082104855)은 같은 문제다. 기존 화면에서 분실 A와 탈취 B의 결과가 모두 미확인일 때 A를 다시 제출하면 처음과 다른 키가 발급됐다. [DeviceController](https://github.com/MoDuTa/backend/blob/563b67b9/services/bike/src/main/java/com/moduta/bike/api/admin/DeviceController.java)와 [BlockBikeDevice](https://github.com/MoDuTa/backend/blob/563b67b9/services/bike/src/main/java/com/moduta/bike/application/BlockBikeDevice.java)는 관리자·지역·요청 키를 기준으로 자전거 번호, 연결 번호와 사고 구분이 일치해야 최초 결과를 복원한다.
+
+- 동일 단말에 두 사고가 접수되는 상황을 피하려고 최초 차단 요청 하나만 대화상자에서 유지한다. 응답 유실·불완전한 응답·일시 장애 시 입력과 다른 변경을 잠근다. **차단 결과 확인**은 기존 본문과 같은 UUIDv7 키로 BIK-20을 수동 재시도한다. 다른 대상이나 사고 구분으로 바꿔 전송할 수 없다.
+- HTTP 200에서 대상 연결 번호, 사고 구분과 처리 시각을 확인하면 요청 키를 정리한다. 계약에 명시된 400·403·404·409 업무 거절도 미확인 상태를 해제한다. 연결 충돌의 경우 창을 닫고 최신 상세를 다시 확인해야 한다. 새 업무는 별도의 키를 발급한다. 창을 닫으면 이 기록은 사라진다.
+- [한일님 의견](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082230912)에 따라 차단 성공 시 상세창을 유지하고 BIK-02 목록과 같은 자전거의 BIK-03 상세를 갱신한다. 서버가 반환한 현재·이전·재사용 보류 연결과 만료 시각을 표시한다. 현재 단말을 차단하면 유효한 이전 연결은 원래 만료 시각까지 HELD가 될 수 있다. 서버 처리 시점의 상태를 화면에서 추정하지 않는다.
+- 상세 조회가 실패하거나 차단한 연결이 다시 노출되면 차단 성공 안내를 유지하면서 최신 상세만 재조회하도록 한다. BIK-20을 자동 재전송하지 않는다. 다른 자전거를 열면 이전 조회가 새 상세에 반영되지 않는다. 차단 성공은 Rental의 사본 반영 완료를 보장하지 않는다.
+
 ## Gateway 오류 구분
 
-[백엔드 #374](https://github.com/MoDuTa/backend/pull/374)의 지역 경로 검증 기준이 병합됐다. [Gateway 구현](https://github.com/MoDuTa/backend/blob/a6c56766/gateway/src/main/java/com/moduta/gateway/route/Destinations.java)과 동일하게 HTTP 상태와 오류 코드를 함께 확인한다. `ACTIVE` 지역은 기존 경로로 처리한다.
+[백엔드 #374](https://github.com/MoDuTa/backend/pull/374)의 지역 경로 검증 기준이 병합됐다. [Gateway 구현](https://github.com/MoDuTa/backend/blob/563b67b9/gateway/src/main/java/com/moduta/gateway/route/Destinations.java)과 동일하게 HTTP 상태와 오류 코드를 함께 확인한다. `ACTIVE` 지역은 기존 경로로 처리한다.
 
 | 응답 | 화면 처리 |
 |---|---|
@@ -52,7 +61,7 @@
 
 ## Rental 및 일괄 자산 연동 대기
 
-[Rental 명세](https://github.com/MoDuTa/backend/blob/a6c56766/docs/rental/Rent_API명세서.md)와 [Integration 명세](https://github.com/MoDuTa/backend/blob/a6c56766/docs/integration/Integration_API명세서.md)에 아래 GET이 있다. Gateway 경로는 있으나 지역 서비스의 해당 관리자 Controller가 확인되지 않아 명령을 등록하지 않았다. `BikeUsage`와 `UsageHistory` 타입, 이력·상태 표시의 계약 검사와 준비 안내를 두었다.
+[Rental 명세](https://github.com/MoDuTa/backend/blob/563b67b9/docs/rental/Rent_API명세서.md)와 [Integration 명세](https://github.com/MoDuTa/backend/blob/563b67b9/docs/integration/Integration_API명세서.md)에 아래 GET이 있다. Gateway 경로는 있으나 지역 서비스의 해당 관리자 Controller가 확인되지 않아 명령을 등록하지 않았다. `BikeUsage`와 `UsageHistory` 타입, 이력·상태 표시의 계약 검사와 준비 안내를 두었다.
 
 | API | 외부 경로 | 남은 확인 |
 |---|---|---|
@@ -67,7 +76,7 @@
 
 ## ROOT 시뮬레이터
 
-[SIM 명세](https://github.com/MoDuTa/backend/blob/a6c56766/docs/simulator/Simulator_API명세서.md)와 OpsStatusController, RT-GWY-49의 GET을 사용한다. 다섯 조회 모두 웹과 백엔드 매핑을 확인했다. 시연용 실제 장치나 결제 서비스를 실행하지 않았다.
+[SIM 명세](https://github.com/MoDuTa/backend/blob/563b67b9/docs/simulator/Simulator_API명세서.md)와 OpsStatusController, RT-GWY-49의 GET을 사용한다. 다섯 조회 모두 웹과 백엔드 매핑을 확인했다. 시연용 실제 장치나 결제 서비스를 실행하지 않았다.
 
 | API | Method와 Gateway 경로 | 명령 | 조건 |
 |---|---|---|---|
@@ -81,6 +90,6 @@
 
 ## 검증
 
-- 단말 연결 상태의 잘못된 자료형을 거절하는 회귀 검사를 포함해 `scripts/tests/bikes.test.cjs` 8건과 `scripts/tests/simulator.test.cjs` 11건을 통과했다. 공통 지역 오류와 지연 응답은 `scripts/tests/region.test.cjs`에서 검증한다.
-- `scripts/assets-browser.cjs`는 지자체 두 곳과 중앙 조회 전환, 등록·종류 변경·단말 연결·차단, ROOT 데스크톱·모바일 다섯 조회를 검사한다. `scripts/region-browser.cjs`는 자전거 등록 중 410이 발생했을 때 재제출 방지와 로그인 유지를 확인한다. 모의 Gateway 결과는 [전체 검증 기록](admin-web-progress.md)에 남긴다.
+- 단말 연결 상태의 잘못된 자료형을 거절하는 회귀 검사를 포함해 `scripts/tests/bikes.test.cjs` 13건과 `scripts/tests/simulator.test.cjs` 11건을 통과했다. 공통 지역 오류와 지연 응답은 `scripts/tests/region.test.cjs`에서 검증한다.
+- `scripts/assets-browser.cjs`는 지자체 두 곳과 중앙 조회 전환, 등록·종류 변경·단말 연결·차단, ROOT 데스크톱·모바일 다섯 조회를 검사한다. 1440px·390px에서 차단 중복 클릭, 결과 미확인 후 입력 고정과 최초 키 재사용, 최신 상세 실패·지연 및 재조회, 보류 단말의 별도 차단과 자전거 전환도 검사한다. `scripts/region-browser.cjs`는 자전거 등록 중 410이 발생했을 때 재제출 방지와 로그인 유지를 확인한다. 모의 Gateway 결과는 [전체 검증 기록](admin-web-progress.md)에 남긴다.
 - 실제 Gateway·지역 서비스·운영 AWS·단말 검증은 남아 있다. 실연동 시 관리자 권한과 필터, 지역 상태 전환과 라우팅, 발급 키 재처리, 기존 단말 교체 조건, 사본 지연과 상태 전이를 확인한다. 대여소 표시는 현재 좌표 기반 분포도이며 실제 도로 배경 지도 연동은 후속 PR에서 다룬다.

@@ -18,6 +18,19 @@
 
 [이슈 #16](https://github.com/MoDuTa/admin-web/issues/16)에서 `5a5ebed` 이후 작업 시작 시점까지 병합된 8건을 확인했다. 검증 중 추가된 [백엔드 a6c5676](https://github.com/MoDuTa/backend/commit/a6c567666926643e055b50d196b8122a31cadf8a)까지 총 9건을 대조했다. #352의 대여 증거 처리는 이 화면의 관리자용 계약을 바꾸지 않는다. #374 기준으로 404 지역 미등록과 410 지역 이용 불가 시 해당 업무의 조회·변경·지연 응답을 차단하고 로그인과 중앙 업무를 유지한다. 대여소 변경 버전·마커, 자전거 응답 형태, 센터 집계·권역 누락, 신고 답변·보정 대여소와 오래된 처리 결과도 대조한다. 현재 좌표 분포도에는 도로 배경이 없다. 네이버 지도는 후속 PR 범위다.
 
+### PR #17 리뷰 반영
+
+[기존 HEAD 31df205](https://github.com/MoDuTa/admin-web/commit/31df2057bb4b62784e56d44ecd296b2326042ab4)에서 [백엔드 563b67b](https://github.com/MoDuTa/backend/tree/563b67b93c5e062016de16c781121e3799e74be3)의 문서·Controller·서비스·테스트를 대조했다. 추가 병합된 [백엔드 6aea49e](https://github.com/MoDuTa/backend/commit/6aea49e671869fae00e6939b7b50f5c2b56aa1fd)는 이관 회원 보관·파기 정책 문서 변경이며 이번 계약에 영향이 없다. 인라인 7건과 종합 의견을 다음 여섯 가지로 통합했다.
+
+| 의견 | 재현한 문제와 반영 사항 |
+|---|---|
+| [한일님](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082230902), [예림님](https://github.com/MoDuTa/admin-web/pull/17#pullrequestreview-6540507384), [창일님](https://github.com/MoDuTa/admin-web/pull/17#pullrequestreview-6540584584) | 다른 관리자가 소속을 바꿔도 기사 목록 재조회 없이 PATCH가 실행됐다. 대상 센터와 기사를 다시 읽고 불일치·실패 시 저장을 차단한다. [잔여 동시성](pr3-field-ops.md#센터-원장과-기사-소속-변경-전-확인) |
+| [한일님](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082230908), 창일님 | A로 요청 후 동일한 결정 이력과 최종 결과가 모두 B인 경우를 재현했다. 202 이후 최초 반납처와 같은 결정의 처리 방식·이력·수락 결과를 비교한다. |
+| [환우님](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082217162), [CodeRabbit](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082104855) | A → B → A에서 최초 키가 교체됐다. 미확인 차단 중 B 제출을 제한하고 최초 A의 입력과 키로만 재확인한다. |
+| [환우님](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082217170), [CodeRabbit](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082104862) | 상태 누락 시 주소 수정에 사용 상태가 추가됐다. 센터 필수값을 행별로 확인하고 불완전한 행의 수정창을 차단한다. |
+| [한일님 선택 의견](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082230912) | 차단 직후 목록 요청 1회, 상세 요청 0회로 창이 닫혔다. 이제 차단 성공을 유지하며 목록과 상세를 각각 갱신한다. 상세 재시도는 조회만 한다. |
+| [규성님 선택 의견](https://github.com/MoDuTa/admin-web/pull/17#pullrequestreview-6540446023) | 확인 중 안내에서 자동 재확인 시점을 알 수 없었다. 첫 정기 확인까지 기본 약 10~20분이 걸릴 수 있음을 알리고 수동 새로고침을 안내한다. |
+
 ### PR 3 로컬 검사
 
 Node 22.24.0과 Python 3.11 환경에서 격리된 소스 사본으로 실행했다. 명령별 시나리오를 따로 실행한 결과는 합산하지 않는다.
@@ -25,30 +38,32 @@ Node 22.24.0과 Python 3.11 환경에서 격리된 소스 사본으로 실행했
 | 구분 | 통과 | 내용 |
 |---|---:|---|
 | 기존 단위 | 201 | 기존 업무·권한 기준을 별도로 유지하고 누적 명령 검사를 추가 |
-| PR 3 신규 단위 | 90 | 자전거 8, 대여소·비콘 16, 센터·현장 19, 신고 19, 시뮬레이터 11, 지역 상태 17 |
+| PR 3 최초 제출 단위 | 90 | 자전거 8, 대여소·비콘 16, 센터·현장 19, 신고 19, 시뮬레이터 11, 지역 상태 17 |
+| PR #17 리뷰 추가 단위 | 37 | 단말 5, 정비센터 원장 3, 기사 소속 20, 신고 9 |
 | 인증·플랫폼·작업 공간·CI 정책 | 112 | 19 + 30 + 30 + 33 |
-| 자동화 합계 | **403** | 기존 313건 + PR 3 초기 60건 + 보완 30건, 단위 291건 |
-| Chrome 단일 / 공유 Redis | 51 / 54 | 각각의 PASS 항목. 같은 화면 검사를 두 환경에서 실행하므로 합산하지 않음 |
+| 자동화 합계 | **440** | 기존 403건 + 리뷰 보완 37건, 단위 328건 |
+| Chrome 단일 / 공유 Redis | 62 / 65 | 각각의 PASS 항목. 같은 화면 검사를 두 환경에서 실행하므로 합산하지 않음 |
 | 격리 Redis 7.2.16 | 14 | 실제 ACL, 암호화·절대 만료, 동시 갱신, 장애·종료 복구, 계정 업무 처리 |
 
 - `npm ci`, ESLint, TypeScript, 전체 테스트와 Next.js 15.5.29 프로덕션 빌드를 통과했다. 설치 시 의존성 경고 7건(Moderate 5, High 1, Critical 1)이 남아 있다. 패키지와 잠금 파일은 변경하지 않았다.
-- `PREPARE_ECR=false`로 `ci/images.py`의 linux/amd64 프로덕션 빌드·HTTP·OCI 검사를 통과했다. 로컬 사본의 레이블에는 분기 기준 SHA를 사용했다. 별도 실행에서 standalone `node server.js`의 실제 UID 1000, 루프백 GET / 200, Next 정적 리소스 14개와 공개 파일 14개 응답 및 공개 파일 내용, 이미지 내 로컬 설정 제외를 확인했다. ECR 발행은 하지 않았다.
+- `PREPARE_ECR=false`로 `ci/images.py`의 linux/amd64 프로덕션 빌드·HTTP·OCI 검사를 통과했다. 로컬 사본의 레이블에는 검증 전 HEAD `31df205`를 사용했다. 별도 실행에서 standalone `node server.js`의 실제 UID 1000, 루프백 GET / 200, Next 정적 리소스 14개와 공개 파일 14개 응답 및 공개 파일 내용, 이미지 내 로컬 설정 제외를 확인했다. ECR 발행은 하지 않았다.
 - 전체 `npm audit`와 `npm audit --omit=dev`는 각각 동일한 7건을 보고했다. 개발 의존성 제외 후에도 shadcn의 execa → [cross-spawn 7.0.6](https://github.com/advisories/GHSA-w3gc-668g-rf8f)과 Next의 [PostCSS 8.4.31](https://github.com/advisories/GHSA-fxqj-rqcc-2cmp)이 남는다. Windows 명령 실행 관련 경고는 Linux 서버와 사용 조건이 다르다. 이미지에는 베이스의 npm용 cross-spawn과 별도 Next 번들, Next 하위 PostCSS가 존재한다. Next 번들의 cross-spawn 버전은 미확인이다. 별도 변경으로 cross-spawn 7.1.1 이상, PostCSS 8.5.23 이상을 포함하는 호환 조합부터 검증한다. Moderate는 Next·shadcn·ts-morph·@ts-morph/common·minimatch이며 Next 16 메이저 변경은 이번에 적용하지 않았다.
 - 지역 전환 신규 검사에서 Next 라우트 알림용 빈 요소를 업무 경고로 집계하던 문제를 바로잡았다. 업무 경고 및 이전 지자체 안내 문구가 남지 않는지 모두 확인했다. 1440px에서 410·404 이후 새 지자체와 중앙 계정 조회, 390px에서 커서 도중 중단과 변경 미확인 안내를 검증했다.
 - 초기 Chrome 전체 검사에서 현장 운영 화면의 두 요청이 끝나기 전에 세션 오류를 주입하던 순서 문제를 확인했다. 센터 현황과 출발 시간 로딩을 기다리고 Redis 복구 후 대여소 빈 목록도 확인하도록 수정했다. 네트워크와 콘솔 오류 검사를 유지한 채 두 구성 모두 통과했다.
 - 1440px와 390px에서 모의 서울·대전 데이터 구분, 지도 중간 실패와 재조회, 목록·마커 연동, 등록·변경·점검, 기사 소속, 반납 보정 200 수락·거절과 202 대기, 운영진 조회 및 기존 인증·계정·정책 시나리오를 확인했다.
 - 실제 Chrome·Next.js와 격리 Redis를 사용했다. Gateway와 업무 서비스는 로컬 모의 응답을 사용했다. 미구현 API의 계약 검사는 서버 연동 실적에서 제외한다. 승인된 로컬 백엔드와 테스트 계정이 없어 실제 Gateway·업무 서비스 조합, 배포 경로, 실제 단말과 사본 반영은 미검증이다.
-- `git diff --check`와 미추적 신규 파일 33개의 개별 공백 검사도 통과했다. 기존 파일과 신규 파일을 모두 포함해 작업 폴더의 내용이 검증 사본과 일치하는지 확인했다.
+- 리뷰 보완으로 Chrome 각 구성에 11개 항목을 추가했다. 390px와 1440px에서 기사·센터 4개, 단말 4개, 지자체·중앙 신고 3개다. 지연 응답 검사는 응답 본문 수신을 마친 뒤 화면 반영만 지연한다. 네트워크 실패와 콘솔 오류 검사를 유지했다.
+- 최초 제출 당시 `git diff --check`와 미추적 신규 파일 33개의 개별 공백 검사도 통과했다. 리뷰 반영 시 새 파일은 기사 변경 처리, 기사 변경 단위 검사, 센터 브라우저 검사 3개다. 기존 파일과 신규 파일을 모두 포함해 작업 폴더의 내용이 검증 사본과 일치하는지 확인했다.
 
 ### PR 3 변경 파일
 
 | 위치 | 수정 | 신규 |
 |---|---|---|
 | 루트·문서 | `README.md`, `docs/admin-web-progress.md` | `docs/pr3-api-coverage.md`, `pr3-assets.md`, `pr3-stations.md`, `pr3-field-ops.md`, `pr3-reports.md` |
-| `src/lib/admin` | `navigation.ts`, `registry.ts`, `client.ts`, `gateway.ts` | `region.ts`, `bikes.ts`, `stations.ts`, `field.ts`, `reports.ts`, `simulator.ts` |
+| `src/lib/admin` | `navigation.ts`, `registry.ts`, `client.ts`, `gateway.ts` | `region.ts`, `bikes.ts`, `stations.ts`, `field.ts`, `driver-move.ts`, `reports.ts`, `simulator.ts` |
 | `src/components/live` | `Screen.tsx` | `RegionalPanel.tsx`, `AssetParts.tsx`, `Bikes.tsx`, `Stations.tsx`, `StationForms.tsx`, `StationMap.tsx`, `Field.tsx`, `FieldCenters.tsx`, `FieldSchedule.tsx`, `Reports.tsx`, `Simulator.tsx` |
-| `scripts` | `admin-browser.cjs`, `business-browser.cjs` | `assets-browser.cjs`, `stations-browser.cjs`, `field-browser.cjs`, `reports-browser.cjs`, `region-browser.cjs` |
-| `scripts/tests` | `business.test.cjs` | `bikes.test.cjs`, `stations.test.cjs`, `field.test.cjs`, `reports.test.cjs`, `simulator.test.cjs`, `region.test.cjs` |
+| `scripts` | `admin-browser.cjs`, `business-browser.cjs` | `assets-browser.cjs`, `stations-browser.cjs`, `field-browser.cjs`, `centers-browser.cjs`, `reports-browser.cjs`, `region-browser.cjs` |
+| `scripts/tests` | `business.test.cjs` | `bikes.test.cjs`, `stations.test.cjs`, `field.test.cjs`, `driver-move.test.cjs`, `reports.test.cjs`, `simulator.test.cjs`, `region.test.cjs` |
 
 ## PR 2 업무 화면 · 2026-12-28
 
