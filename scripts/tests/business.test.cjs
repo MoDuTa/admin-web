@@ -13,6 +13,8 @@ const actor = roleCode => ({roleCode,sessionType:"NORMAL",tenantId:roleCode.star
 const master = actor("TENANT_MASTER");
 const central = actor("CENTRAL_MASTER");
 const commands = Object.values(registry);
+const previous = Object.fromEntries(Object.entries(registry).filter(([,c]) =>
+  /^\/(?:ops|admin|central)\/(?:account|policy|tenant)\//.test(c.path)));
 
 test("업무 메뉴·직접 경로에 같은 역할표 적용, 7개 역할과 제한된 세션의 명령 범위 확인", () => {
   const national = ["/national/tenants","/national/accounts","/national/terms"];
@@ -27,7 +29,10 @@ test("업무 메뉴·직접 경로에 같은 역할표 적용, 7개 역할과 �
     const profile = actor(role);
     const menu = menusFor(profile).filter(m => ["accounts","policy"].includes(m.view));
     assert.deepEqual(menu.map(m => m.path).sort(), [...paths].sort());
-    assert.equal(commands.filter(c => c.roles.includes(role)).length, count);
+    assert.equal(Object.values(previous).filter(c => c.roles.includes(role)).length, count);
+    const totals = {CENTRAL_MASTER:30,CENTRAL_GENERAL:13,TENANT_MASTER:57,TENANT_GENERAL:41,
+      ROOT:14,ACCOUNT_OPERATOR:0,BILLING_OPERATOR:0};
+    assert.equal(commands.filter(c => c.roles.includes(role)).length, totals[role]);
     for (const cmd of commands) {
       if (!cmd.roles.includes(role)) assert.throws(() => requestFor(cmd,profile,{}),{status:403});
       for (const sessionType of ["FIRST_CHANGE_RESTRICTED","READY_CHECK_PENDING"]) {
@@ -39,18 +44,21 @@ test("업무 메뉴·직접 경로에 같은 역할표 적용, 7개 역할과 �
   }
 });
 
-test("서로 다른 59개 업무 경로만 허용하고 인증·시민·미구현 명령은 제외", () => {
+test("기존 59개 경로 보존 및 101개 명령에 99개 업무 경로만 허용하고 인증·시민·미구현 명령은 제외", () => {
   assert.ok(Object.isFrozen(registry));
-  assert.equal(commands.length,59);
-  assert.equal(new Set(commands.map(c => c.method+" "+c.path)).size,59);
+  assert.equal(commands.length,101);
+  assert.equal(Object.keys(previous).length,59);
+  assert.equal(new Set(Object.values(previous).map(c => c.method+" "+c.path)).size,59);
+  assert.equal(new Set(commands.map(c => c.method+" "+c.path)).size,99);
   assert.deepEqual(Object.keys(registry).filter(k => registry[k].idempotent).sort(),
-    ["ownActivationSubmit","policySave","productSave","tenantCreate","termsSave"]);
+    ["bikeBind","bikeBlock","bikeCreate","centerCreate","ownActivationSubmit","policySave","productSave","stationCreate","tenantCreate","termsSave"]);
   for (const cmd of commands) {
-    assert.match(cmd.path,/^\/(?:ops|admin|central)\/(?:account|policy|tenant)\//);
-    assert.equal(cmd.region,undefined);
+    assert.match(cmd.path,/^\/(?:ops|admin|central)\/(?:account|policy|tenant|bike|station|field-ops|report|simulator)\//);
+    if (Object.values(previous).includes(cmd) || cmd.path.startsWith("/ops/")) assert.equal(cmd.region,undefined);
+    else assert.equal(cmd.region, cmd.path.startsWith("/central/") ? "select" : "own");
     if (cmd.fields || cmd.query) assert.equal(typeof cmd.validate,"function");
   }
-  for (const name of ["__proto__","session","login","ready","driverStop","stationList","simulatorActions"])
+  for (const name of ["__proto__","session","login","ready","driverStop","stationApprove","simulatorWrite","rentalHistory","taskAssign"])
     assert.equal(Object.hasOwn(registry,name),false);
 });
 

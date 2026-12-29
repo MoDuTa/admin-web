@@ -11,6 +11,11 @@ import { localMode } from "@/lib/admin/gateway";
 import { requireProfile } from "@/lib/admin/page";
 import { Accounts } from "./Accounts";
 import { Policy } from "./Policy";
+import { Bikes } from "./Bikes";
+import { Simulator } from "./Simulator";
+import { Field } from "./Field";
+import { Stations } from "./Stations";
+import { Reports } from "./Reports";
 
 function Start({ profile }: { profile: Profile }) {
   const links = menusFor(profile).filter(menu => menu.view !== "start" && menu.view !== "waiting");
@@ -36,7 +41,7 @@ export async function Screen({ path, search }: { path: string; search?: Platform
   if (path.split("/")[1] !== home(profile).slice(1)) redirect(home(profile));
   const menu = menusFor(profile).find(entry => entry.path === path);
   if (!menu) notFound();
-  if (profile.roleCode === "ROOT" && menu.view !== "accounts") {
+  if (profile.roleCode === "ROOT" && menu.view !== "accounts" && menu.view !== "simulator") {
     const monitor = screenForPath(path);
     if (monitor) {
       if (localMode() && process.env.ADMIN_PLATFORM_PREVIEW === "true")
@@ -46,7 +51,11 @@ export async function Screen({ path, search }: { path: string; search?: Platform
   }
   return <section className="live" key={profile.context + path}>
     <h1>{menu.title}</h1>
+    {path === "/seoul" && <Field profile={profile} menu={menu}/>}
     {menu.view === "start" ? <Start profile={profile}/> :
+      menu.view === "simulator" ? <Simulator profile={profile}/> :
+      menu.view === "assets" ? path.endsWith("/bicycles") ? <Bikes profile={profile}/> : <Stations profile={profile} menu={menu}/> :
+      menu.view === "ops" ? path.endsWith("/reports") ? <Reports profile={profile} menu={menu}/> : <Field profile={profile} menu={menu}/> :
       menu.view === "accounts" ? <Accounts profile={profile} path={path}/> :
       menu.view === "policy" ? <Policy profile={profile}/> :
       <p className="panel">{menu.note ?? "서버 연동 준비 중입니다."}</p>}
