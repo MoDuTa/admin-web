@@ -30,7 +30,7 @@ npm run dev
 | `ADMIN_SESSION_REDIS_USERNAME` | 로컬 URL과 혼용 금지 | 전용 ACL 사용자 필수. default 사용 금지 |
 | `ADMIN_SESSION_REDIS_PASSWORD`, `ADMIN_SESSION_ENCRYPTION_KEY` | 로컬 Redis도 암호화 키 필요 | Vault `moduta/demo/admin-web.central`에서 Secret으로 각각 주입. 두 Pod 동일 값 |
 
-브라우저의 인증·업무 요청은 같은 출처의 `POST /internal/admin/{login,logout,session,password,run,ready}`로 보냅니다. Next가 Gateway 경로에 `/api`를 한 번 붙입니다. ACC-11은 보호 요청의 401 `GWY_TOKEN_EXPIRED`에만 서버가 실행합니다. 최초 변경 후 `/ready`에서 현재 소속의 `GET /api/admin/tenant/tenants/{tenantId}`를 즉시 확인하고 403 `GWY_READY_CHECK_PENDING`이면 약 10초 후 다시 확인합니다. 같은 소속 200에서 기존 세션을 유지합니다. 이 경로와 로그인·세션 응답은 캐시하지 않습니다.
+브라우저의 인증·업무 요청은 같은 출처의 `POST /internal/admin/{login,logout,session,password,run,ready,staff-recovery}`로 보냅니다. Next가 Gateway 경로에 `/api`를 한 번 붙입니다. ACC-11은 보호 요청의 401 `GWY_TOKEN_EXPIRED`에만 서버가 실행합니다. 최초 변경 후 `/ready`에서 현재 소속의 `GET /api/admin/tenant/tenants/{tenantId}`를 즉시 확인하고 403 `GWY_READY_CHECK_PENDING`이면 약 10초 후 다시 확인합니다. 같은 소속 200에서 기존 세션을 유지합니다. 이 경로와 로그인·세션 응답은 캐시하지 않습니다.
 
 배포 Redis 연결에는 TLS 1.2 이상과 서버 인증서·호스트 이름 검증을 사용합니다. [확정한 명령 권한](https://github.com/MoDuTa/backend/issues/212)은 `on ~admin-web:* -@all +get +set +del +eval`입니다. AES-256-GCM 키는 독립적인 32바이트 난수의 표준 Base64 44자로, 패딩을 포함하고 줄바꿈을 제외합니다. 두 Pod가 동시에 같은 버전을 사용해야 합니다. 키 변경 및 이전 키 영역에서 전환할 때 재로그인을 안내합니다. 토큰·비밀번호·키를 로그나 저장소에 넣지 마세요. 세션과 갱신 잠금은 한 키에서 절대 만료와 30초 갱신 기한을 지킵니다. Redis 장애는 이용을 차단합니다. 메모리 세션은 로컬 모드를 명시하고 Redis 설정이 없을 때만 사용합니다.
 
@@ -56,15 +56,39 @@ npm run dev
 - ACC-12는 유효한 Access를 사용합니다. 만료되면 같은 세션의 현재 Refresh로 종료만 요청합니다. 전송 중 만료나 연결 실패 시 한 번만 재시도합니다. `ENDED`가 확인되지 않으면 기기나 서버에서 로그아웃이 끝났다고 안내하지 않습니다.
 - Redis에 최초 요청을 기록하지 못하면 기존 세션이 만료되거나 Gateway가 거부할 때까지 남을 수 있습니다. 재요청이 없거나 복구 기한이 지나면 Account 종료를 보장할 수 없습니다.
 
+## 관리자 업무 화면
+
+| 업무 | 화면 | 요청·응답 및 권한 |
+|---|---|---|
+| 중앙·지자체·플랫폼 계정 및 배송기사 계정 | `/national/accounts`, `/seoul/accounts`, `/platform/accounts`, `/seoul/drivers` | [Account](docs/pr2-account.md) |
+| 참여 지자체 등록, 대표 발급, 운영 준비, 활성화·재개 신청 및 처리 | `/national/tenants`, `/seoul/preparation` | [Tenant](docs/pr2-tenant.md) |
+| 플랫폼 약관, 지자체 원문·요금·운영시간, 이용권 상품 | `/national/terms`, `/seoul/policies`, `/seoul/policies?view=products` | [Policy](docs/pr2-policy.md) |
+
+업무 화면은 정상 로그인 후 역할에 따라 표시됩니다. `/seoul`은 기존 화면 주소이며 실제 지자체는 세션에서 결정됩니다. 로그인한 이용자의 업무 권한과 입력을 확인한 다음 등록된 59개 명령만 `POST /internal/admin/run`에서 전달합니다. 변경 요청은 실제 서버에 반영될 수 있으므로 연동 검사에는 허가된 로컬 테스트 데이터만 사용하세요.
+
+### 처리 결과를 확인할 수 없을 때
+
+- 성공 응답을 해석하지 못하거나 응답 전달이 끊겼을 때, 또는 `GWY_TENANT_MISMATCH`로 응답이 차단됐을 때 자동으로 다시 제출하지 않습니다. 소속이 다른 응답은 계속 차단합니다. 입력 오류와 명시적인 업무 거절은 사유를 확인하고 수정합니다.
+- 계정 발급·교체·재발급은 대화상자에서 **처리 결과 확인**을 누릅니다. 창을 닫거나 다시 로그인한 경우 해당 목록의 **미확인 요청 확인**에서 이어갑니다. 같은 관리자·역할·소속만 조회할 수 있습니다. 교체·재발급은 대상 이름과 로그인 ID, 업무 종류, 요청 번호를 확인하세요. 대상 번호가 있는 요청에서 상세를 확인할 수 없으면 재제출할 수 없습니다. Account가 미접수를 확인한 경우에만 같은 번호로 처음과 동일한 입력을 제출합니다. [결과 확인과 제한](docs/pr2-account.md#미확인-요청-복구)
+- 다른 탭에서 처리 중이면 잠시 후 결과를 다시 확인하세요. 완료를 확인한 요청은 마지막 제출부터 24시간 동안 번호와 만료 시각만 보관하여 같은 번호의 재제출을 차단합니다.
+- 미접수 확인 후에는 원 요청을 보관한 채 별도 계정 업무를 진행할 수 있습니다. 같은 종류의 신규 발급과 같은 계정의 교체·재발급은 중복을 막습니다. 원 요청을 그만 추적하려면 마지막 제출 60초 후 **미접수 요청 종료 → 다시 조회하고 종료**를 선택하세요. 다시 미접수로 확인돼야 웹 복구가 종료됩니다. 서버 요청은 취소되지 않으므로 새 작업 전에 최신 상태를 확인하세요.
+- 활성화·재개 신청은 이력 탭에서 돌아오거나 화면 안에서 새로고침해도 미확인 요청의 사유와 키를 유지합니다. 재시도 전 소속과 대기 요청을 다시 확인합니다. 브라우저 문서를 새로 불러온 경우에는 요청 목록부터 확인하세요.
+- 약관·정책 검토에 충돌이 있어도 후속 예약 원문과 시각을 유지합니다. 시행일 등 직접 변경 내용을 수정하면 서버에 검토 대상을 다시 확인합니다. 제외된 초안은 보내지 않고 다시 대상이 되면 복원합니다. 저장 결과가 검토한 예약·원문·요약·운영 규칙·이용권 구성과 다르면 완료로 표시하지 않습니다.
+- 약관은 저장 후 버전별 상세에서 원문과 요약을 대조합니다. **약관 상세 다시 확인**은 조회만 수행합니다. 저장 결과가 불확실하면 새 요청을 보내기 전에 창을 닫고 목록의 **조회**와 버전 상세에서 실제 반영 여부를 확인하세요.
+- 이용권 판매 중지 시 시행 직전 가격을 입력하세요. 교체할 인상 예약의 가격은 기준에서 제외합니다. 선행 예약이 있을 수 있으므로 예약 변경의 최종 판정은 [POL-14 검토 결과](docs/pr2-policy.md)를 따릅니다.
+
+`npm run test:browser`는 업무·인증용 모의 Gateway와 임시 Next 서버를 실행합니다. 이 검사는 실제 백엔드에 데이터를 등록하지 않습니다. 조회 실패·재시도, 소속 차단, 계정·지자체 발급, 활성화 신청과 처리, 약관·운영 정책·상품 검토 및 저장까지 확인합니다.
+
 ## 플랫폼 화면 확인
 
-행안부와 지자체의 기존 목업 소스와 디자인 자산을 보존합니다. `/national`과 `/seoul`의 미연동 업무는 준비 상태로 표시하고 실제 계정·자산·운영 기능은 후속 PR에서 개발합니다. 미리보기 설정은 ROOT에만 적용합니다.
+행안부와 지자체의 기존 목업 소스와 디자인 자산을 보존합니다. 아직 연결되지 않은 자산·현장 운영 업무는 준비 상태로 표시합니다. 미리보기 설정은 ROOT에만 적용합니다.
 
 ROOT로 인증하면 `/platform`의 운영 개요와 `/platform/uptime`의 지자체별 운영시간을 볼 수 있습니다. 데이터 제공 전에는 카드와 차트 영역에 연동 준비 상태를 표시합니다. 기존 시연 화면은 두 원점이 루프백인 로컬 서버에서 `ADMIN_WEB_LOCAL_MODE=true`, `ADMIN_PLATFORM_PREVIEW=true`로 설정하고 재시작한 후 확인합니다. 로그인과 권한 검사는 동일합니다. 브라우저 검사에서는 격리된 모의 Gateway로 실제 계정 없이 두 표시 모드를 확인합니다.
 
 ## 검증
 
 ```bash
+npm ci
 npm run lint
 npx --no-install tsc --noEmit
 npm test
@@ -77,6 +101,8 @@ sh scripts/check-session-redis.sh
 ```
 
 Python 검사는 3.11 이상을 사용합니다. 브라우저 검사는 설치된 Chrome, 빌드된 standalone 서버와 테스트 전용 로컬 HTTP Gateway를 사용합니다. 격리된 테스트용 Redis 주소를 `ADMIN_SESSION_REDIS_URL=redis://127.0.0.1:포트`로 주고 실행하면 두 Next 서버 사이의 갱신과 로그아웃도 확인합니다. Redis 검사는 Docker에서 호스트 포트 없이 임시 Redis 7.2와 Node 22를 띄워 ACL, 만료, 암호화, 동시 갱신, 연결 단절과 프로세스 강제 종료를 확인합니다. 실제 Gateway·ElastiCache·CloudFront 검증은 별도입니다. 개발 출력은 `.next-dev`, 프로덕션 출력은 `.next`입니다.
+
+[PR #15 로컬 검사](docs/admin-web-progress.md#pr-2-로컬-검사)에서 단위 201건과 인증·플랫폼·작업 공간·CI 정책 112건이 통과했습니다. 별도로 Chrome 단일 서버 33개 항목, 공유 Redis 두 서버 36개 항목, 격리 Redis 14개 항목과 Docker 이미지 검사를 통과했습니다. Chrome은 모의 Gateway를 사용했으며 실제 Gateway·Account·Tenant·Policy 통합은 미검증입니다.
 
 기존 디자인과 시연 기록은 [Figma 대조표](docs/figma-coverage.md), [기존 목업 검증](docs/qa/full-mockup/results.md), [모니터링 시안](docs/platform-monitoring.md)에 있습니다. 과거 화면의 시연 절차는 현재 API 연동 결과와 구분합니다. 공통 이미지와 한글 글꼴은 `public/auth/`, `public/brand/`, `public/moduta-auth-map.svg`, `public/fonts/`를 사용합니다.
 

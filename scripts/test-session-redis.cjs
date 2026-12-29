@@ -19,7 +19,10 @@ process.env = {
 };
 require("./tests/load.cjs");
 const { login, authorized, logout, change, localProfile: current, refreshLockMs } = require("../src/lib/admin/session.ts");
-const { remove, snapshot, replace, publishChange } = require("../src/lib/admin/session-store.ts");
+const { remove, snapshot, replace, publishChange, staffSlot } = require("../src/lib/admin/session-store.ts");
+const { runWithReceipt, staffRecovery } = require("../src/lib/admin/staff-recovery.ts");
+const { requestId } = require("../src/lib/admin/client.ts");
+const { ApiError } = require("../src/lib/admin/gateway.ts");
 const { sessionContext } = require("../src/lib/admin/session-cookie.ts");
 let control, authCalls = 0, beforeEval;
 const names = new Set();
@@ -88,6 +91,16 @@ global.fetch = async (url, options) => {
 async function worker() {
   const [session] = await once(process, "message");
   expires = session.profile.expiresAt;
+  if (process.argv[2] === "staff") {
+    await issueStaff(session, async () => {
+      process.send({claimed:true, names:[...names]});
+      await once(process, "message");
+      return {httpStatus:200,data:{accountId:requestId(),loginId:"fixture-staff",result:"ALREADY_ISSUED"}};
+    });
+    await staffRecovery(session.id,session.profile,{group:"adminStaff",confirm:session.issueRequestId});
+    process.send({status:200, refreshCalls, names:[...names]}, () => process.exit(0));
+    return;
+  }
   if (process.argv[2] === "logout") {
     // Stop after the intent or ownership claim is durable, before ACC-12.
     const evaluate = Redis.prototype.eval;
@@ -117,10 +130,10 @@ async function claim(session, mode = "refresh") {
   ensure(ack.claimed, "worker claim");
   for (const name of ack.names ?? []) names.add(name);
   return { child, async release(expected) {
-    const done = once(child, "message");
+    const done = once(child, "message", {signal:AbortSignal.timeout(10000)});
     child.send("release");
     const [result] = await done;
-    ensure(result.status === expected && result.refreshCalls === 1, "owner result " + result.status + " expected " + expected);
+    ensure(result.status === expected && result.refreshCalls === (mode === "staff" ? 0 : 1), "owner result " + result.status + " expected " + expected);
     for (const name of result.names) names.add(name);
   }};
 }
@@ -306,6 +319,93 @@ async function logoutRecovery() {
   await remove(newer.id);
   console.log("PASS actual 60s PXAT expiry, late recovery rejected, new login intact");
 }
+async function staffReceiptRecovery() {
+  const session = await signIn();
+  const owner = (await snapshot(session.id)).value.staffOwner;
+  const name = "admin-web:staff:" + owner + ":adminStaff";
+  const issueRequestId = requestId();
+  const args = { body:{issueRequestId,name:"테스트"} };
+  let writes = 0;
+  const issue = s => runWithReceipt(s.id,s.profile,"adminStaffIssue",args,async()=>{
+    writes++;
+    return {httpStatus:200,data:{accountId:requestId(),loginId:"fixture-staff",result:"ALREADY_ISSUED"}};
+  });
+  const before = Date.now();
+  await issue(session);
+  const raw = await control.get(name);
+  const deadline = await control.pexpiretime(name);
+  ensure(raw && !raw.includes(issueRequestId) && !raw.includes("fixture") && !raw.includes("테스트"), "sealed staff receipt");
+  ensure(deadline >= before + 86400000 && deadline <= Date.now() + 86400000, "absolute staff TTL");
+  await remove(session.id);
+  const next = await signIn();
+  const recovered = await staffRecovery(next.id,next.profile,{group:"adminStaff"});
+  ensure(recovered.pending.requestId === issueRequestId && !JSON.stringify(recovered).includes("테스트"), "resume staff receipt");
+  await expectError(issue(next),409,"ADMIN_STAFF_PENDING");
+  ensure(writes === 1 && await control.pexpiretime(name) === deadline, "duplicate blocked without extending deadline");
+  const history = await staffRecovery(next.id,next.profile,{group:"adminStaff",confirm:issueRequestId});
+  const sealed = await staffSlot(owner,"adminStaff").read();
+  const marker = sealed.value.ended[0];
+  ensure(!history.pending && !sealed.value.entries.length && sealed.value.ended.length === 1 &&
+    Object.keys(marker).sort().join(",") === "requestId,until" && marker.requestId === issueRequestId &&
+    marker.until === deadline && !sealed.raw.includes(issueRequestId), "confirmed receipt not reduced to a sealed marker");
+  await expectError(issue(next),409,"ADMIN_STAFF_ENDED");
+  ensure(writes === 1 && await control.pexpiretime(name) === deadline, "confirmed receipt replayed or extended");
+  // Accelerate only the 24h Redis expiry after checking the original PXAT.
+  await control.pexpire(name,100);
+  await delay(200);
+  ensure(!await staffSlot(owner,"adminStaff").read(), "expired staff marker");
+  await remove(next.id);
+  ensure(await control.dbsize() === 0, "staff receipt cleanup");
+  console.log("PASS sealed staff receipt, PXAT, re-login, blocked duplicate and acknowledgement");
+}
+
+function issueStaff(s, send) {
+  const body = {issueRequestId:s.issueRequestId,name:"테스트"};
+  return runWithReceipt(s.id,s.profile,"adminStaffIssue",{body},send);
+}
+
+async function staffClaimRecovery(active, crashed) {
+  let checks = 0, replays = 0;
+  const lookup = s => runWithReceipt(s.id,s.profile,"adminStaffResult",
+    {params:{requestId:s.issueRequestId},query:{action:"ISSUE_ADMIN"}},async () => {
+      checks++;
+      return {httpStatus:200,data:{result:"NOT_RECEIVED"}};
+    });
+  const slot = async s => staffSlot((await snapshot(s.id)).value.staffOwner,"adminStaff");
+  const live = await slot(active), dead = await slot(crashed);
+  // Tab A lost its response. Another process retries the same request after a negative lookup.
+  await expectError(issueStaff(active, async () => { throw new ApiError(503,"ACC_RESULT_UNCONFIRMED"); }),503,"ACC_RESULT_UNCONFIRMED");
+  await lookup(active);
+  const [owner, abandoned] = await Promise.all([claim(active,"staff"),claim(crashed,"staff")]);
+  const stopped = once(abandoned.child,"exit");
+  abandoned.child.kill("SIGKILL");
+  ensure((await stopped)[1] === "SIGKILL", "staff worker not killed");
+  const initial = (await live.read()).value.entries[0];
+  const interrupted = (await dead.read()).value.entries[0];
+  await expectError(lookup(crashed),409,"ADMIN_STAFF_PENDING");
+  // Real clock, two independent processes and separate actors. Only the live owner can renew.
+  await delay(Math.max(0, Math.max(initial.busyUntil,interrupted.busyUntil) - Date.now() + 200));
+  const renewed = (await live.read()).value.entries[0];
+  ensure(renewed.busyUntil > Date.now() && renewed.until === initial.until, "staff lease or receipt deadline");
+  await expectError(lookup(active),409,"ADMIN_STAFF_PENDING");
+  ensure(checks === 1, "lookup during live or interrupted claim");
+  await lookup(crashed);
+  const recovered = await staffRecovery(crashed.id,crashed.profile,{group:"adminStaff"});
+  ensure(checks === 2 && recovered.absent?.includes(crashed.issueRequestId), "staff crash recovery");
+  await owner.release(200);
+  await expectError(lookup(active),409,"ADMIN_STAFF_ENDED");
+  await expectError(issueStaff(active,async () => { replays++; }),409,"ADMIN_STAFF_ENDED");
+  const completed = await live.read();
+  ensure(checks === 2 && replays === 0 && !completed.value.entries.length &&
+    completed.value.ended[0].requestId === active.issueRequestId && completed.value.ended[0].until === initial.until,
+    "late tab resent a completed request or changed its deadline");
+  // Clean up only the two test records with the exact encrypted versions we observed.
+  await live.write(completed.raw,null);
+  await dead.write((await dead.read()).raw,null);
+  await Promise.all([remove(active.id),remove(crashed.id)]);
+  console.log("PASS staff >60s live renewal, SIGKILL recovery, cross-process acknowledgement and stale tab fence");
+}
+
 async function run() {
   const ca = tls.getCACertificates ? tls.getCACertificates("default") : tls.rootCertificates;
   const roots = ca.map(pem => new X509Certificate(pem).subject.match(/CN=Amazon Root CA [1-4]$/)?.[0]).filter(Boolean);
@@ -323,6 +423,7 @@ async function run() {
   }
   console.log("PASS ACL DRYRUN denies SCAN KEYS MULTI SUBSCRIBE PUBLISH foreign GET");
   await silentConnection();
+  await staffReceiptRecovery();
   const a = await signIn(), b = await signIn();
   const raw = await control.get(key(a.id));
   ensure(raw && !raw.includes("fixture-") && !raw.includes(a.id) && !raw.includes("tenantId") &&
@@ -397,7 +498,10 @@ async function run() {
   await exit;
   const remaining = await control.pttl(key(crash.id));
   ensure(remaining > 0 && remaining <= refreshLockMs, "crash TTL");
-  await Promise.all([expectError(check(crash),401),expectError(check(outage),401),logoutRecovery()]);
+  const activeStaff = {...await signIn(120000,"staff-active"),issueRequestId:requestId()};
+  const crashedStaff = {...await signIn(120000,"staff-crash"),issueRequestId:requestId()};
+  await Promise.all([expectError(check(crash),401),expectError(check(outage),401),logoutRecovery(),
+    staffClaimRecovery(activeStaff,crashedStaff)]);
   ensure(refreshCalls === 1 && await control.dbsize() === 0, "no takeover");
   console.log("PASS SIGKILL, real",refreshLockMs,"ms lease elapsed, no takeover, zero remaining keys");
   const observed = [...names].sort().join(" ");

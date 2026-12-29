@@ -6,6 +6,7 @@ const { spawn } = require("node:child_process");
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright-core");
 const { currentPath, isSession, redisProxy, sessionGateway, checkSessions } = require("./session-browser.cjs");
+const { handleBusiness, checkBusiness } = require("./business-browser.cjs");
 const mock = sessionGateway();
 const host = "127.0.0.1";
 const calls = [];
@@ -79,6 +80,8 @@ const gateway = http.createServer(async (req, res) => {
   let raw = "";
   for await (const chunk of req) raw += chunk;
   const body = raw && JSON.parse(raw);
+  const actor = mock.actor(req);
+  if (actor && await handleBusiness({ req, url:new URL(req.url, "http://" + host), body, send, actor })) return;
   calls.push([req.method,req.url]);
   function send(json,status=200) {
     res.writeHead(status, {"content-type":"application/json","cache-control":"no-store"});
@@ -550,6 +553,7 @@ async function run() {
       "PUT /api/me/account/password", "GET " + tenantDetail, "GET " + currentPath,
     ]);
     await checkSessions({ browser, origin, peer, proxy, mock, internal, rendezvous, watchPage, errors, heading, signedOut });
+    await checkBusiness({ browser, origin, peer, errors, watchPage, heading, workspaceLogin });
     assert.ok(calls.every(([method,path]) => allowed.has(method + " " + path)));
     assert.equal(refresh, 1);
     assert.deepEqual(errors, []);

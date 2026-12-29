@@ -1,6 +1,114 @@
-# 관리자 웹 인증과 플랫폼 화면
+# 관리자 웹 업무·인증·플랫폼 개발 기록
 
 실행 환경과 로컬 검사 명령은 [README](../README.md)에 정리했다.
+
+## PR 2 업무 화면 · 2026-12-28
+
+[관리자 웹 #13](https://github.com/MoDuTa/admin-web/pull/13)이 병합된 `origin/develop`의 `480393b`에서 `feat/admin-accounts-tenants-policy`를 시작했다. 기존 `admin-web-api`의 명령, 입력 폼, 표, 대화상자, 단위 검사를 업무별로 옮겼다. 보존 패치의 인증·Redis·현장 운영 구현은 적용하지 않았다. 기존 `/internal/admin/run`과 로그인 세션을 사용한다.
+
+백엔드 [develop 소스](https://github.com/MoDuTa/backend/tree/91f52d4afc81a3b493afb80d2f31aacb610817dc)에서 Account·Tenant·Policy 명세, Java Controller와 DTO, [Gateway 규칙](https://github.com/MoDuTa/backend/blob/91f52d4afc81a3b493afb80d2f31aacb610817dc/gateway/src/main/resources/routes.yaml), [공통 규격](https://github.com/MoDuTa/backend/blob/91f52d4afc81a3b493afb80d2f31aacb610817dc/docs/공통_API·DB규격.md)을 대조했다. 최초 PR 작성 전 [추가 변경 2ec0d46](https://github.com/MoDuTa/backend/compare/91f52d4afc81a3b493afb80d2f31aacb610817dc...2ec0d464a40e8e8d9f8eebf0c8087fa134136f37)는 이관·알림·현장 운영·대여 범위로, 이번 59개 요청의 경로와 구현은 동일하다. [#271](https://github.com/MoDuTa/backend/issues/271)은 [#278](https://github.com/MoDuTa/backend/pull/278)로 병합됐으며 Gateway의 HTTP 200 및 `data.isValid === true` 처리가 기존 웹과 일치한다.
+
+### PR #15 리뷰 반영
+
+[종합 리뷰](https://github.com/MoDuTa/admin-web/pull/15#pullrequestreview-6527194046)의 인라인 4건과 구조 관련 의견 1건을 확인했다. 기준 커밋 `655ab59`의 Chrome 검사에서 계정 응답 손상 후 결과 확인 불가, 이력 탭 전환 후 재시도 버튼 소실, 검토 충돌 후 후속 입력 소실을 재현했다.
+
+- [계정](pr2-account.md#미확인-요청-복구)에서 HTTP 200·201 해석 실패와 응답 소속 불일치를 확정 거절과 구분한다. 로그인 계정·역할·소속별로 복구 기록을 분리한다. 미확인 요청은 다시 로그인한 뒤에도 조회하며 미접수 확인 후 같은 입력과 번호로만 수동 재제출한다.
+- [활성화·재개](pr2-tenant.md)에서 요청 사유와 멱등키를 상위 화면에 둔다. 이력에서 돌아오거나 재시도할 때 최신 소속과 대기 요청을 대조한다. 별도의 정책 차수 판정은 추가하지 않았다.
+- [약관과 운영 정책](pr2-policy.md) 검토 충돌이 나도 원문과 시행 시각을 유지한다. 신규 예약과 기존 예약을 구분하고 검토한 결과를 저장 응답에 순서와 무관하게 하나씩 대조한다. 불일치 시 완료 표시를 막고 목록과 상세에서 재확인을 안내한다.
+- [백엔드 develop](https://github.com/MoDuTa/backend/tree/9cbc3f0d28d5528854f376fc4f8090c16da34557)에서 59개 업무 명령의 컨트롤러 20개와 Gateway 경로 규칙이 기존 대조본과 일치했다. [정책 #301](https://github.com/MoDuTa/backend/pull/301)의 지자체 종료 처리는 검토·저장 계약을 바꾸지 않았다. 이후 [6ab92b3](https://github.com/MoDuTa/backend/commit/6ab92b3db97a1c988abbaf99cdbca5c88f5907a5)의 시뮬레이터 변경은 이번 범위에 영향이 없다. #242·#259는 열려 있다. 실제 서비스 통합과 복구 기록 보관 기간은 별도 확인한다.
+
+### PR #15 팀원 리뷰 반영 · 2026-12-29
+
+[문한일님](https://github.com/MoDuTa/admin-web/pull/15#pullrequestreview-6527576228)과 [규성님](https://github.com/MoDuTa/admin-web/pull/15#pullrequestreview-6527645838)의 의견 6건을 네 가지로 통합했다. `3201c24`에서 신규 검사로 문제를 재현했다. [백엔드 develop](https://github.com/MoDuTa/backend/tree/9e1da74815e7ea8eb870cb79eb8a9b8b309394fd)의 59개 명령에 대응하는 컨트롤러 20개와 Gateway 경로 파일은 직전 대조본과 동일했다.
+
+| 재현 결과 | 반영한 기준 |
+|---|---|
+| 1,500원 인상 예약을 1,000원 판매 중지로 교체할 때 웹에서 거절 | 즉시 시행만 현재가와 비교한다. 예약은 교체 대상을 빼고 선행 예약을 반영하는 POL-14의 판정을 따른다. |
+| 배송기사 발급 미접수 확인 후 별개 관리자 발급에 409 | [계정 복구](pr2-account.md#미접수-확인-후-선택)를 원 번호별로 구분한다. 기존 입력과 번호로만 재제출한다. 마지막 제출 60초 후 명시적 종료 시 재조회해 미접수일 때만 웹 복구를 끝낸다. |
+| 시행일을 늦춰 대상에서 빠진 약관·운영 정책 초안을 계속 전송 | [정책 검토](pr2-policy.md)에서 현재 확인 대상과 초안을 분리한다. 대상 복귀 시 원문·시각을 복원해 재확인한다. |
+| 요청 번호만 표시해 교체·재발급 대상 식별 불가 | 기존 상세 조회로 대상 번호·소속과 권한을 확인한 뒤 이름과 로그인 ID를 표시한다. 불일치 시 재제출을 막는다. |
+
+60초는 웹의 안전 대기 시간이다. Account의 늦은 접수 차단·서버 취소 보장과 실서비스 복구 보관 기한은 별도 협의가 필요하다. 실제 Gateway·Account·Tenant·Policy 통합은 미검증이다.
+
+### PR #15 정책 저장 내용 대조 · 로컬 검증
+
+[저장 응답 검토 의견](https://github.com/MoDuTa/admin-web/pull/15#discussion_r5080447819)을 `d5fc19f`에서 재현했다. 1,000원으로 검토한 이용권이 저장 응답에서 1,000,000원으로 바뀌어도 완료로 인정했다. 수정 전 신규 검사 7건이 실패했다.
+
+[백엔드 105c9fc](https://github.com/MoDuTa/backend/tree/105c9fcdb684a71164d570f892f9659fd77db415)의 Policy 명세와 구현을 대조했다. 운영 정책·이용권의 예약별 원문, 요약, 중첩 규칙, 상품 구성을 검사한다. 약관은 저장된 버전의 POL-07 상세에서 원문과 요약을 확인한다. [저장 내용 확인](pr2-policy.md#저장-내용-확인)에 재조회 절차를 기록했다.
+
+- 기존 184건과 정책 신규 8건을 합쳐 단위 검사 192건 통과. 이 중 정책은 기존 22건과 신규 8건을 합쳐 30건이다.
+- ESLint, TypeScript와 Next.js 프로덕션 빌드 통과. 로컬 Chrome과 모의 Gateway에서 상품 가격 불일치, 약관 상세의 요약 불일치와 저장 재전송 없는 재조회, 기존 후속 초안 복원을 확인했다. 실제 Gateway·Policy 연동은 미검증이다.
+
+### PR #15 계정 처리와 여러 탭의 결과 확인 · 2026-12-29
+
+- [완료 후 재제출](https://github.com/MoDuTa/admin-web/pull/15#discussion_r5080447827)을 막기 위해 완료 확인 시 기존 기한과 요청 번호만 남긴다. 다른 탭의 동일 번호는 차단하고 별도 업무는 허용한다.
+- [장시간 요청](https://github.com/MoDuTa/admin-web/pull/15#discussion_r5080447832)은 20초마다 Redis의 기존 값과 대조해 60초 처리 기한을 갱신한다. 제출 시도와 버전을 확인하므로 늦은 응답이 새 제출이나 종료된 기록을 덮어쓸 수 없다. 결과가 불확실하면 원 번호로 조회한다.
+- [계정 복구](pr2-account.md#장시간-처리와-여러-탭의-동시-요청) 신규 9건을 포함해 복구 단위 검사 15건을 통과했다. 기존 24시간 보관 기한, 인증·역할·소속 제한과 59개 업무 명령은 유지했다.
+
+### 업무 명령 대조
+
+기존 명령의 이름·메서드·경로가 같은 경우를 재사용으로 집계했다. 요청의 경로 변수명 차이는 실제 URL 위치를 기준으로 대조했다. 59개 모두 명세와 서비스 매핑이 있고 동일한 역할로 Gateway 규칙에 등록돼 있다. 허용되는 대상 계정, 운영 상태와 업무별 변경 조건은 백엔드가 최종 판정한다.
+
+| 영역과 상세 대조표 | 기존 85개 중 재사용 | 신규 | 현재 | 주요 구현 근거 |
+|---|---:|---:|---:|---|
+| [계정](pr2-account.md) | 31 | 0 | 31 | [#139](https://github.com/MoDuTa/backend/issues/139) · [#143](https://github.com/MoDuTa/backend/pull/143) |
+| [지자체](pr2-tenant.md) | 9 | 9 | 18 | [#199](https://github.com/MoDuTa/backend/issues/199) · [#260](https://github.com/MoDuTa/backend/pull/260) |
+| [약관·정책·상품](pr2-policy.md) | 8 | 2 | 10 | [#97](https://github.com/MoDuTa/backend/pull/97) · [#144](https://github.com/MoDuTa/backend/pull/144) · [#200](https://github.com/MoDuTa/backend/issues/200) · [#203](https://github.com/MoDuTa/backend/pull/203) |
+| 합계 | 48 | 11 | 59 | 신규 TNT-04~08·19~22와 POL-14·15 |
+
+기존 명령 중 37개는 후속 범위다. 자전거 8, 대여소 6, 비콘 2, 점검 종료 1, 신고 9, 센터·관할·기사 배정 6, 시뮬레이터 5개다. PR 3에서 자산·현장 운영·재배치·신고·반납 보정과 함께 최신 API 제공 여부와 화면 범위를 다시 확인한다. 기사 계정은 이번 범위이고 관할 배정은 후속이다.
+
+### 화면과 역할
+
+[Figma 역할별 화면](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=290-9074)과 [화면설계서 v0.1](https://www.figma.com/design/vqjKqOv2iUqpNH5wKeMMOR/?node-id=1206-4109)을 참고했다. 기존 운영 셸, Pretendard, 로고, 표와 업무 폼을 재사용했다. 등록·수정·상세는 기존 경로에서 대화상자로 열며 설계서의 검토 표시는 렌더링하지 않는다.
+
+| 화면 | 경로 | API 번호 | 권한 |
+|---|---|---|---|
+| 중앙 계정 · C-11, DC-04 | `/national/accounts` | ACC-43~45·47~50 | 중앙 대표는 대상별 발급·변경, 담당자는 지자체 대표 조회 |
+| 지자체 계정 · L-34, DL-01·03·04 | `/seoul/accounts` | ACC-27~32·41 | 소속 대표는 담당자 관리, 담당자는 소속 대표 조회 |
+| 배송기사 · L-35, DL-02·05·06 | `/seoul/drivers` | ACC-33~39·41 | 지자체 대표만 조회·발급·수정·재개·재발급 |
+| 플랫폼 계정 | `/platform/accounts` | ACC-51~53·65~70 | ROOT만 중앙 대표와 계정 운영 담당자 관리 |
+| 지자체 · C-07·11, DC-01 | `/national/tenants` | TNT-12~18, ACC-46 | 중앙 두 역할 조회, 대표만 중복 확인·등록·정보 수정·대표 발급 |
+| 신청 · L-36 | `/seoul/preparation`, `?view=activation` | TNT-02~08 | 소속 두 역할 조회, 대표만 점검·제출·취소 |
+| 처리 · C-08·09, DC-02·03 | `/national/tenants?view=activation` | TNT-19~22 | 중앙 두 역할 조회, 대표만 수락·반려 |
+| 플랫폼 약관 · C-21, DC-05 | `/national/terms` | POL-06~09 | 중앙 두 역할 조회, 대표만 검토·저장 |
+| 지자체 정책과 원문 · L-32, DL-13 | `/seoul/policies` | POL-10~13 | 소속 대표·담당자 조회·변경 |
+| 이용권 · L-33, DL-14·26 | `/seoul/policies?view=products` | POL-10·11·14·15 | 소속 대표·담당자 상품 구성 조회·변경 |
+
+- 정상 세션에서 허용하는 명령 수는 CENTRAL_MASTER 23개, CENTRAL_GENERAL 10개, TENANT_MASTER 27개, TENANT_GENERAL 12개, ROOT 9개다. ACCOUNT_OPERATOR와 BILLING_OPERATOR에게는 PR 2 업무 메뉴나 명령을 허용하지 않는다. Gateway가 허용하는 수동 확인·탈퇴 재확인(RT-GWY-74·82), 본인 청구 건(RT-GWY-21) 등은 이 59개 경로에 포함되지 않는다.
+- `/seoul`은 기존 지자체 화면 주소다. 로그인 소속과 요청·응답의 지자체 번호를 대조한다. 이 세 서비스는 중앙 서비스이므로 임의 지역 헤더를 붙이지 않는다. 브라우저에서 서비스 주소·메서드·역할을 지정할 수 없다. 기존 서버 전용 `MODUTA_GATEWAY_URL=http://gateway.central:8080`에 `/api`를 한 번 붙인다.
+- 목록은 제공되는 필터, 서버 고정 순서, 커서와 화면당 10건을 사용한다. 목록 수치는 현재 쪽 기준이다. 업무 요청 실패 시 오류와 재시도 방법을 표시하며 모의 데이터는 검사 스크립트에서만 제공한다.
+
+### 미구현 및 협의
+
+| 항목 | 상태 및 다음 확인 |
+|---|---|
+| ACC-40, TNT-09~11·23~28, POL-21·22 | 명세에 있으나 Controller 미확인. 배송기사 신규 중지, C-10 운영 중지·종료 예약, 이관 정책 비교·확정은 준비 상태로 유지한다. |
+| TNT-13 | 현 구현의 `isDeploymentRequested=false`는 등록 후 전달 여부 미확인으로 처리한다. 실제 배포 결과와 대표 발급 가능 상태를 확인해야 한다. |
+| 활성화·재개 | [#242](https://github.com/MoDuTa/backend/issues/242)의 정책 차수 변경 중 수락 방지와 [#259](https://github.com/MoDuTa/backend/issues/259)의 배포·중단 규칙은 후속 확인한다. |
+| 이용권 | 상품 종류 코드와 최소 고지 기간은 협의 대상이다. 판매 예정 건수 API가 없어 예정 버전별 상품 구성을 조회한다. |
+| 실제 통합 | 승인된 로컬 테스트 계정과 Gateway·Account·Tenant·Policy 실행 환경이 없어 실제 서비스 통합은 미검증이다. 발급 응답 유실, 다른 지자체 접근 거절, 배포 후 대표 발급, 정책 변경과 활성화·재개 경합, 상품 예약 적용을 우선 검증한다. |
+
+### PR 2 로컬 검사
+
+2026-12-29에 Node.js 22.24.0과 `npm ci`로 설치한 격리된 복사본에서 검사했다. 실제 Gateway·Account·Tenant·Policy 통합은 미검증이다. 각 명령은 [README](../README.md#검증)에 있다.
+
+| 검사 | 결과 |
+|---|---|
+| ESLint, TypeScript, Next.js 프로덕션 빌드 | 통과. 브라우저 정적 파일에서 내부 Gateway 주소와 서버 전용 설정 표식 미검출 |
+| 단위 테스트 | 201건 통과. 기존 184건과 정책 신규 8건·계정 복구 신규 9건 |
+| 인증·플랫폼·작업 공간·CI 정책 | 각각 19·30·30·33건 통과. 단위 검사를 포함해 총 313건 통과. Chrome과 Redis 검사는 별도 집계 |
+| 실제 Chrome + Next 서버 + 로컬 모의 Gateway | 단일 서버 33개 항목, Redis 공유 두 서버 36개 항목 통과. 7개 역할, 390px·데스크톱, 조회·상세·커서, 오류·재시도, 다른 소속 차단, 중복 제출, 기사 수정, 지자체 등록·수정·대표 발급, 활성화 점검·제출·취소·반려·재점검·수락, 약관·요금·이용권 검토와 저장 확인. 미확인 계정 요청의 창 닫기·재로그인·동일 역할의 다른 계정 격리·같은 원문 재제출, 활성화 탭 복원과 접수 중복 차단, 정책 충돌 후 원문·시각 유지 및 저장 불일치도 검사했다. 두 탭에서 처리 중 조회와 완료 후 재제출을 차단하고 별도 발급은 허용했다. 약관 상세만 재조회하는 흐름도 확인했다. |
+| 격리된 Redis 7.2.16 | 14개 항목 통과. ACL, 세션 암호화·절대 만료, 동시 갱신, 장애와 프로세스 종료, 로그아웃 복구 통과. 별도 업무 기록의 암호화, 절대 기한, 재로그인, 완료 번호 보존, 60초 초과 처리와 서버 강제 종료 후 복구도 검사했다. |
+| `PREPARE_ECR=false` + `python3 -B ci/images.py` | Linux amd64 프로덕션 이미지의 standalone 실행, 비루트 node 사용자, `GET /` HTTP 200과 OCI 무결성 검사 통과. 로컬 이미지에 검사 시작 시점의 HEAD를 표시했다. |
+| 변경 검사 | `git diff --check` 및 새 파일 공백 검사 통과. 패키지·잠금 파일은 그대로 유지했다. `npm ci`가 보고한 기존 의존성 취약점 7건은 별도 검토 대상이다. |
+
+### 의존성 확인
+
+`npm audit`과 `npm audit --omit=dev`에서 같은 7건이 보고됐다. Critical 1건, High 1건, Moderate 5건이며 개발 의존성만으로 추가된 항목은 없다. develop과 `package.json`·`package-lock.json`이 같으며 이번 변경에서 패키지를 갱신하지 않았다.
+
+- [cross-spawn](https://github.com/advisories/GHSA-w3gc-668g-rf8f) 7.0.6은 shadcn의 execa 경로에 있다. Windows 프로세스 실행 관련 문제이며 배포 이미지는 Linux다. standalone에는 Next 내장 복사본도 있으므로 해당 버전은 별도로 확인해야 한다. 7.x 의존성은 7.1.1 이상을 검토한다.
+- [PostCSS](https://github.com/advisories/GHSA-fxqj-rqcc-2cmp) 8.4.31은 Next 15.5.29 하위에 있고 standalone에도 포함된다. 외부 CSS 및 소스맵 처리에 영향을 줄 수 있다. 업무 화면은 이용자 제공 CSS를 변환하지 않는다. 8.5.23 이상을 사용하는 조합을 검증한다. npm이 제시한 Next 16.5.3은 메이저 변경이어서 별도 호환성 검사가 필요하다.
 
 ## 인증과 접근 제어
 
@@ -12,7 +120,7 @@
 | 만료 시 갱신 | API-ACC-11 | 401 GWY_TOKEN_EXPIRED일 때만 토큰을 한 번 교체하고 원 요청을 한 번 재시도한다. |
 | 로그아웃 | API-ACC-12 | 웹 접근과 갱신을 먼저 차단한다. 종료 전용 기록으로 처리하며 Account 종료 미확인을 별도로 안내한다. |
 
-중앙·지자체·플랫폼 관리자 7종은 서버에서 같은 역할 목록으로 메뉴와 직접 URL을 제한한다. 최초 변경과 준비 대기 중에는 보호 업무를 거부한다. 별도 업무 명령을 등록하기 전까지 `/internal/admin/run`에서 허용하는 명령은 없다. 브라우저의 요청만으로 역할, 소속과 대상 서비스 경로를 정할 수 없다.
+중앙·지자체·플랫폼 관리자 7종은 서버에서 같은 역할 목록으로 메뉴와 직접 URL을 제한한다. 최초 변경과 준비 대기 중에는 보호 업무를 거부한다. `/internal/admin/run`은 등록된 업무 명령의 역할·필드·지자체 범위를 검사한다. 브라우저의 요청만으로 역할, 소속과 대상 서비스 경로를 정할 수 없다.
 
 Redis의 암호화된 레코드는 웹 세션 공유와 갱신 잠금에 사용한다. 보호 API의 최종 인증과 권한 판단은 Account와 Gateway가 담당한다. 정상 경합은 새 자격을 기다리고 응답이 유실되거나 30초 기한이 지나면 기존 Refresh Token을 다시 보내지 않는다. 갱신 기한은 세션 절대 만료를 넘지 않는다.
 
@@ -67,7 +175,7 @@ Redis의 암호화된 레코드는 웹 세션 공유와 갱신 잠금에 사용�
 
 ## 플랫폼 화면과 회귀 검사
 
-행안부와 지자체 목업 소스와 디자인 자산은 유지한다. `/national`과 `/seoul`은 업무 API 연동 전까지 준비 상태로 표시하고 PR 2·3의 업무 구현은 포함하지 않는다. ROOT 플랫폼만 로컬 미리보기를 지원한다.
+행안부와 지자체 목업 소스와 디자인 자산은 유지한다. 계정·지자체·정책 화면은 업무 API를 사용하고 나머지 미연동 항목은 준비 상태로 표시한다. ROOT 플랫폼만 로컬 미리보기를 지원한다.
 
 운영 개요와 지자체별 운영시간이 일반 업무 안내로 대체되면서 기존 화면 연결이 끊겼다. 공통 서버 컴포넌트에서 세션과 역할을 먼저 확인하고 ROOT에게 기존 화면과 메뉴를 연결한다. 실제 데이터 연결 전에는 준비 상태가 기본이다. 격리된 로컬 미리보기에서만 기존 시연 데이터를 사용한다.
 

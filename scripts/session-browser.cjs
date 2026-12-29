@@ -11,7 +11,7 @@ const roles = {
   master:"CENTRAL_MASTER", central:"CENTRAL_GENERAL", operator:"ROOT",
   general:"TENANT_GENERAL", account:"ACCOUNT_OPERATOR", billing:"BILLING_OPERATOR",
 };
-const identities = { ...roles, town:"TENANT_MASTER", other:"TENANT_GENERAL", citizen:"CITIZEN", driver:"DRIVER" };
+const identities = { ...roles, town:"TENANT_MASTER", peer:"TENANT_MASTER", other:"TENANT_GENERAL", citizen:"CITIZEN", driver:"DRIVER" };
 
 // Distinct credentials let the stub end one login without affecting another.
 function sessionGateway() {
@@ -83,7 +83,7 @@ function sessionGateway() {
     }
     return true;
   }
-  return Object.assign(state, {handle, endSessions, issueForRace:() => "Bearer mock-access-" + serial});
+  return Object.assign(state, {handle, endSessions, actor:req => issued.get(req.headers.authorization), issueForRace:() => "Bearer mock-access-" + serial});
 }
 
 // Intercept only this test's loopback Redis transport. The proxy neither logs
@@ -502,6 +502,7 @@ async function checkRedisUI({ browser, origin, peer, proxy, mock, internal, watc
       proxy.restore();
       await retry(page);
       await heading(page, title);
+      if (path === "/national/accounts") await page.getByRole("button", {name:"central.staff"}).waitFor();
       assert.ok((await context.cookies()).some(c => c.value === original.value));
     } finally {
       proxy.restore();

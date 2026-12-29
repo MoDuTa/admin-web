@@ -557,3 +557,123 @@ test("ACC-20 저장 전 장애로 승계가 실패하면 새 자격을 로그인
   assert.deepEqual(a.logouts,[{accessToken:"second"}]);
   assert.equal(await store.snapshot(a.id,true),undefined);
 });
+
+const { requestId, RequestError } = require("../../src/lib/admin/client.ts");
+const { uncertain } = require("../../src/components/live/AccountParts.tsx");
+
+test("업무 응답 해석 실패와 소속 불일치는 결과 미확인, 명시적 거절은 확정 실패", () => {
+  for (const [status, code] of [[200], [201], [403,"GWY_TENANT_MISMATCH"], [401,"ADMIN_EXPIRED"],
+    [409,"ADMIN_CONTEXT"], [503,"ACC_RESULT_UNCONFIRMED"], [0,"NETWORK"]]) {
+    assert.equal(uncertain(new RequestError("",code,status)), true, String(status));
+  }
+  for (const [status, code] of [[400,"ACC_INVALID_REQUEST"],[403,"GWY_FORBIDDEN"],[409,"ACC_STATE_VERSION_MISMATCH"],[429,"GWY_RATE_LIMITED"]])
+    assert.equal(uncertain(new RequestError("",code,status)), false);
+});
+
+async function staffFlow(t) {
+  const prior = process.env;
+  process.env = { ...prior, ADMIN_WEB_LOCAL_MODE:"true", ADMIN_WEB_ORIGIN:localOrigin, MODUTA_GATEWAY_URL:"http://127.0.0.1:8080" };
+  t.after(() => { process.env = prior; });
+  for (const key of Object.keys(process.env)) if (key.startsWith("ADMIN_SESSION_")) delete process.env[key];
+  const state = { writes:0, result:"PROCESSING", mode:"mismatch" };
+  const accountId = requestId();
+  const login = requestId();
+  const request = {command:"adminStaffIssue",body:{issueRequestId:requestId(),name:"신청자"}};
+  const receipt = {command:"adminStaffResult",params:{requestId:request.body.issueRequestId},query:{action:"ISSUE_ADMIN"}};
+  t.mock.method(global,"fetch", async (url, init) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/logins/admin")) return Response.json({data:{
+      roleCode:state.role, tenantId:state.tenant, sessionType:"NORMAL", isReadyPending:false, isChangeRequired:false,
+      accessToken:"mock-only", refreshToken:"mock-refresh", accessExpiresAt:new Date(Date.now()+60000).toISOString(),
+      sessionAbsoluteExpiresAt:new Date(Date.now()+3600000).toISOString(),
+    }});
+    if (path.endsWith("/sessions/current")) return Response.json({data:{isValid:true}});
+    if (path.endsWith("/staff-requests/"+request.body.issueRequestId))
+      return Response.json({data:{result:state.result,...(state.result==="DONE" && {accountId,loginId:"confirmed"})}});
+    assert.equal(path,"/api/admin/account/admins");
+    state.writes++;
+    if (state.mode === "reject") return Response.json({code:"ACC_INVALID_REQUEST"},{status:400});
+    if (state.mode === "expire") await store.remove(state.id);
+    if (state.mode === "lost") return new Response("{",{status:200});
+    if (state.mode === "503") return Response.json({code:"ACC_RESULT_UNCONFIRMED"},{status:503});
+    assert.deepEqual(JSON.parse(init.body), request.body);
+    return Response.json({data:state.mode === "mismatch" ? {tenantId:"009",name:"차단할 이름"} :
+      {accountId,loginId:"confirmed",result:"ALREADY_ISSUED"}});
+  });
+  async function signIn(loginId=login,tenant="007",role="TENANT_MASTER") {
+    Object.assign(state,{role,tenant});
+    const {id,profile} = await sessions.login("",{loginId,password:"fixture"});
+    state.id = id;
+    const send = (action, args) => post(action,active(id),{context:profile.context,...args});
+    return { run:args=>send("run",args), pending:confirm=>send("staff-recovery",{group:"adminStaff",confirm}) };
+  }
+  return {state,signIn,request,receipt,login};
+}
+
+test("발급 후 세션 종료, 재로그인과 다른 계정·소속·권한 격리, 완료 확인 시에만 정리",async t=>{
+  const {state,signIn,request,receipt,login} = await staffFlow(t);
+  const initial = await signIn();
+  state.mode = "expire";
+  assert.equal((await initial.run(request)).status,401);
+  for (const user of [await signIn(requestId()),await signIn(login,"008")])
+    assert.deepEqual(await (await user.pending()).json(),{pending:null});
+  assert.equal((await (await signIn(login,"007","TENANT_GENERAL")).pending()).status,403);
+  const next = await signIn();
+  const response = await next.pending();
+  assert.match(response.headers.get("cache-control"), /no-store/);
+  const id = receipt.params.requestId;
+  assert.deepEqual(await response.json(),{pending:{group:"adminStaff",action:"Issue",requestId:id}});
+  assert.equal((await next.pending(id)).status,409);
+  assert.equal((await next.run({...request,body:{...request.body,issueRequestId:requestId()}})).status,409);
+  assert.equal((await next.run(receipt)).status,200);
+  assert.equal((await next.run(request)).status,409);
+  state.result = "DONE";
+  assert.equal((await next.run(receipt)).status,200);
+  assert.equal((await next.pending(requestId())).status,409);
+  assert.deepEqual(await (await next.pending(id)).json(),{pending:null});
+  assert.equal(state.writes,1);
+});
+
+test("지자체 불일치 응답 차단, 미접수 조회 뒤 같은 원문 한 번만 재제출",async t=>{
+  const {state,signIn,request,receipt} = await staffFlow(t);
+  const first = await signIn();
+  const res = await first.run(request);
+  assert.equal(res.status,403);
+  assert.doesNotMatch(await res.text(), /차단할 이름/);
+  const next = await signIn();
+  assert.equal((await next.run(request)).status,409);
+  state.result="NOT_RECEIVED";
+  assert.equal((await next.run(receipt)).status,200);
+  assert.equal((await next.run({...request,body:{...request.body,name:"다른사람"}})).status,409);
+  state.mode="ok";
+  assert.deepEqual((await Promise.all([next.run(request),next.run(request)])).map(r=>r.status).sort(),[200,409]);
+  assert.equal(state.writes,2);
+  assert.deepEqual(await (await next.pending(receipt.params.requestId)).json(),{pending:null});
+});
+
+test("입력 거절은 기록 정리, 성공 본문 손상·응답 장애는 조회 전까지 재발급 차단",async t=>{
+  const {state,signIn,request,receipt} = await staffFlow(t);
+  const user = await signIn();
+  state.mode="reject";
+  assert.equal((await user.run(request)).status,400);
+  assert.deepEqual(await (await user.pending()).json(),{pending:null});
+  for(const mode of ["lost","503"]) {
+    state.mode=mode;
+    assert.ok((await user.run(request)).status>=500);
+    assert.equal((await user.run(request)).status,409);
+    state.result="NOT_RECEIVED";
+    assert.equal((await user.run(receipt)).status,200);
+  }
+  assert.equal(state.writes,3);
+});
+
+test("계정 발급 완료 뒤 모순된 미접수가 도착해도 재제출 권한을 부여하지 않음",async t=>{
+  const {state,signIn,request,receipt} = await staffFlow(t);
+  const user = await signIn();
+  state.mode = "ok";
+  assert.equal((await user.run(request)).status,200);
+  state.result = "NOT_RECEIVED";
+  assert.equal((await user.run(receipt)).status,502);
+  assert.equal((await user.run(request)).status,409);
+  assert.equal(state.writes,1);
+});
