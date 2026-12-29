@@ -443,3 +443,52 @@ test("RPT-05·09 도난 이외 종료·수락 결과 누락·잘못된 차수는
     assert.throws(()=>result(200,{...accepted,...response}));
   }
 });
+
+for (const [kind,exception,note] of [
+  ["FIX_ACCEPTED",feeReceipt,/정정 접수 · 반납처 미확인/],
+  ["THEFT_CONVERTED",theftReceipt,/도난 전환 · 반납처 미기록/],
+]) {
+  const submitted = {...correction,publicReply:"보정을 요청했습니다."};
+  const response = {...accepted,...exception,publicReply:submitted.publicReply,repliedAt:stamp};
+  const save = (body,patch = {}) => reportOutcome(detail,body,200,{...response,...patch},"002");
+
+  test("D-RPT-26 "+kind+" 최신 답변이 달라지면 반납처 안내와 변경 경고를 분리", () => {
+    const saved = save(submitted,{publicReply:"다른 관리자의 최신 답변"});
+    assert.match(saved.text,note);
+    assert.doesNotMatch(saved.text,/최신 공개 답변/);
+    assert.match(saved.replyWarning,/최신 공개 답변/);
+    assert.ok(reflectsReceipt(returnHistory(exception),saved.receipt));
+    assert.deepEqual(saved.receipt,save(correction).receipt);
+  });
+
+  test("D-RPT-26 "+kind+" 제출 답변과 시각이 확인되면 반납처 안내만 유지", () => {
+    const saved = save(submitted);
+    assert.match(saved.text,note);
+    assert.equal(saved.replyWarning,undefined);
+    assert.doesNotMatch(saved.text,/최신 공개 답변/);
+  });
+
+  test("D-RPT-26 "+kind+" 미제출 시 서버에 기존 공개 답변이 있어도 경고 없음", () => {
+    const saved = save(correction,{publicReply:"기존 공개 답변"});
+    assert.match(saved.text,note);
+    assert.equal(saved.replyWarning,undefined);
+    assert.doesNotMatch(saved.text,/최신 공개 답변/);
+  });
+
+  test("D-RPT-26 "+kind+" 응답 답변 누락 또는 시각 누락·오류는 재확인 안내", () => {
+    for (const patch of [{publicReply:null},{publicReply:undefined},{repliedAt:null},{repliedAt:undefined},{repliedAt:"invalid"}]) {
+      const saved = save(submitted,patch);
+      assert.match(saved.text,note);
+      assert.match(saved.replyWarning,/최신 공개 답변/);
+    }
+  });
+}
+
+test("D-RPT-26 변경 경고가 반납처 불일치와 잘못된 결정 응답을 가리지 않음", () => {
+  const body = {...correction,publicReply:"보정을 요청했습니다."};
+  const response = {...accepted,publicReply:"다른 관리자의 최신 답변",repliedAt:stamp};
+  const rental = {...theftRental,returnStationId:otherStation};
+  assert.throws(()=>reportOutcome(detail,body,200,{...response,resultDetail:{rental}},"002"),
+    error => error.receipt?.returnStationId === stationId);
+  assert.throws(()=>reportOutcome(detail,body,200,{...response,...feeReceipt,decisionId:null},"002"));
+});

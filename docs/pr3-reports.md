@@ -41,7 +41,9 @@ ROOT·ACCOUNT_OPERATOR·BILLING_OPERATOR는 접근할 수 없다. 업무 요청�
 - 반납 보정은 소속 지자체 대여소 번호가 필수다. 임시잠금 해제 실패 시 종료 후 점검 또는 현장 확인 시각을 포함한 반납 보정을 선택한다. 대여 시작 시 해제 실패는 요금 없이 종료 또는 반납 보정을 선택한다. 수락 응답과 재조회한 결정 이력은 아래 기준에 따라 최초 요청과 대조한다. 종료 시각·요금은 서버의 처리 이력에서 제공된 값만 표시한다.
 - HTTP 200 `ACCEPTED`에서 `FIXED`와 `FIX_ACCEPTED`를 구분한다. 200 `REJECTED`는 `rejectCode` 사유를 안내하고, 202 `PENDING`은 같은 결정 번호에서 수락 또는 거절이 확인되기 전까지 재결정을 제한한다. 409 및 불확실한 결과는 원본을 자동 제출하지 않고 최신 상세로 확인한다.
 - 결정·답변 저장 후 상세가 처리 응답보다 이전 버전이거나 응답의 결정 번호가 누락되면 입력 폼 대신 재조회 안내를 표시한다. 이미 확정된 수락·거절과 다른 이력도 차단한다. 202 직후 같은 결정이 수락·거절로 바뀌면 최신 이력을 표시한다.
-- 즉시 처리하는 결정에 답변을 함께 보낸 경우 응답 원문과 답변 시각을 확인한다. Rental 확인 중 다른 관리자가 공개 답변을 수정하면 Report는 최신 답변을 유지한다(D-RPT-26). 이 경우 보정 수락은 유지하고 최신 답변을 확인하도록 안내한다.
+- Rental 확인 중에 다른 관리자가 저장한 최신 공개 답변은 Report가 유지한다(D-RPT-26). [저장 조건](https://github.com/MoDuTa/backend/blob/f6f7982c9553802cf8210752889b063071258b20/services/report/src/main/java/com/moduta/report/domain/report/ReportRepositoryCustomImpl.java#L438-L460)과 [결정 응답](https://github.com/MoDuTa/backend/blob/f6f7982c9553802cf8210752889b063071258b20/services/report/src/main/java/com/moduta/report/application/decision/DecideReport.java#L515-L530)의 `publicReply`·`repliedAt`을 대조했다.
+- [환우님 의견](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082821196)을 반영해 반납 보정에 공개 답변을 함께 제출한 경우 수락 응답의 답변이 다르거나 누락됐거나 답변 시각이 유효하지 않으면 최신 답변 확인 경고를 한 번 표시한다. 요금 차수만 있는 정정 접수와 도난 전환 종료의 반납처 안내는 결정 이력에 그대로 표시한다. 답변을 보내지 않았거나 답변이 일치하고 시각도 유효하면 변경 경고를 표시하지 않는다.
+- 상세 새로고침이나 재진입 시 최신 공개 답변과 결정 이력은 계속 조회할 수 있다. 직전 제출에 대한 경고는 사라지며 저장을 다시 요청하지 않는다.
 
 ## 반납 보정 확인과 대기 안내
 

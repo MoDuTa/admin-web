@@ -5,6 +5,14 @@ const stamp = "2026-12-21T13:00:00+09:00";
 const uuid = n => "0193d4e7-1da0-7fa4-a501-" + String(n).padStart(12, "0");
 const button = (scope, name) => scope.getByRole("button", {name,exact:true});
 const work = new Map();
+const submittedReply = "반납 보정을 요청했습니다.";
+const newerReply = "다른 담당자가 확인한 최신 답변입니다.";
+const correctionCases = [
+  {id:4,kind:"fee"}, {id:5,kind:"theft"},
+  {id:6,kind:"fee",reply:newerReply}, {id:7,kind:"fee",reply:submittedReply},
+  {id:8,kind:"theft",reply:newerReply}, {id:9,kind:"theft",reply:submittedReply},
+  {id:10,kind:"fixed",reply:newerReply},
+];
 
 function scenario(tenant) {
   const row = { reportId:uuid(1), version:1, status:"RECEIVED", reportType:"USAGE_RETURN",
@@ -95,20 +103,28 @@ function handleReports({req,url,body,send,actor}) {
     assert.equal(body.returnStationId,station);
     Object.assign(decision,{handlingMethod:body.handlingMethod,returnStationId:station});
     assert.ok(!("endedAt" in body) && !("feeAmount" in body));
+    const fixture = correctionCases.find(item => uuid(item.id) === reportId);
+    if (fixture) {
+      assert.equal(body.publicReply,fixture.reply ? submittedReply : undefined);
+      if (fixture.reply) {
+        report.publicReply = fixture.reply;
+        report.repliedAt = fixture.reply === newerReply ? "2026-12-21T13:01:00+09:00" : stamp;
+      }
+    }
     if (report.unlockTarget === "TEMP_LOCK") {
       assert.equal(body.siteCheckedAt,"2026-12-22T14:00+09:00");
       decision.decisionStatus = "PENDING";
       report.status = "IN_PROGRESS";
       status = 202;
-    } else if (reportId === uuid(4)) {
+    } else if (fixture?.kind === "fee") {
       report.status = "CLOSED";
       Object.assign(decision,{rentalResult:"FIX_ACCEPTED",resultDetail:{fee:{feeRevision:2,isFeeChanged:true}}});
-    } else if (reportId === uuid(5)) {
+    } else if (fixture?.kind === "theft") {
       report.status = "CLOSED";
       Object.assign(decision,{rentalResult:"FIXED",resultDetail:{
         rental:{rentalId:report.rentalId,endedAt:stamp,status:"ENDED",endReason:"THEFT_CONVERTED",returnStationId:null},
       }});
-    } else if (!report.decisions.length) {
+    } else if (!report.decisions.length && !fixture) {
       Object.assign(decision,{decisionStatus:"REJECTED",rentalResult:"REJECTED",rejectCode:"STATION_NOT_FOUND"});
     } else {
       report.status = "CLOSED";
@@ -120,7 +136,8 @@ function handleReports({req,url,body,send,actor}) {
   }
   if (decision.decisionStatus === "ACCEPTED") report.finalDecision = body.decision;
   report.decisions = [decision,...report.decisions];
-  send({data:{reportId,status:report.status,version:report.version,finalDecision:report.finalDecision,...decision}},status);
+  send({data:{reportId,status:report.status,version:report.version,finalDecision:report.finalDecision,
+    publicReply:report.publicReply,repliedAt:report.repliedAt,...decision}},status);
   return true;
 }
 
@@ -269,7 +286,8 @@ async function checkReports({browser,origin,errors,watchPage,workspaceLogin}) {
       await button(dialog,"닫기").click();
 
       // Separate reports so that neither exception can inherit a previous decision or receipt.
-      for (const [id,label] of [[4,/정정 접수 · 반납처 미확인/],[5,/도난 전환 · 반납처 미기록/]]) {
+      for (const {id,kind,reply:expectedReply} of correctionCases) {
+        const label = kind === "fee" ? /정정 접수 · 반납처 미확인/ : /도난 전환 · 반납처 미기록/;
         const next = {...scenario(tenant).rows[0],reportId:uuid(id),rentalId:tenant+"-"+uuid(10+id),
           elapsedMinutes:30+id,hasReply:true,publicReply:"확인 중입니다.",repliedAt:stamp};
         state.rows = [next];
@@ -277,18 +295,35 @@ async function checkReports({browser,origin,errors,watchPage,workspaceLogin}) {
         const target = page.getByRole("row").filter({hasText:next.elapsedMinutes+"분"});
         await button(target,"반납 확인 실패").click();
         await correction();
+        if (expectedReply) await dialog.locator('textarea[name="publicReply"]').fill(submittedReply);
         const before = state.decisions;
         await submit();
-        const checkClosed = async () => {
+        const checkClosed = async (changed = false) => {
           await dialog.getByText("반납 확인 실패 · 종료").waitFor();
           await dialog.getByRole("heading",{name:"결정 이력"}).waitFor();
-          await dialog.getByText(label).waitFor();
+          if (kind !== "fixed") {
+            await dialog.getByText(label).waitFor();
+            assert.equal(await dialog.locator("strong").filter({hasText:label}).count(),1);
+            assert.equal(await dialog.getByText(/보정이 완료/).count(),0);
+          }
+          const warnings = dialog.getByRole("alert").filter({hasText:/최신 공개 답변/});
+          assert.equal(await warnings.count(),changed ? 1 : 0);
+          assert.equal(await dialog.getByText(/최신 공개 답변/).count(),changed ? 1 : 0);
+          if (expectedReply) {
+            assert.equal(await dialog.locator("p").filter({hasText:expectedReply}).count(),1);
+            if (expectedReply === newerReply)
+              assert.equal(await dialog.getByText(submittedReply,{exact:true}).count(),0);
+          }
           assert.equal(await dialog.locator('option[value="CORRECTION"]').count(),0);
-          assert.equal(await dialog.getByText(/보정이 완료/).count(),0);
+          assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth+1));
           assert.equal(await button(dialog,"공개 답변 저장").count(),central ? 0 : 1);
           assert.equal(state.decisions,before+1);
         };
-        await checkClosed();
+        await checkClosed(expectedReply === newerReply);
+        if (expectedReply) {
+          await button(dialog,"상세 새로고침").click();
+          await checkClosed();
+        }
         await button(dialog,"닫기").click();
         await button(target,"반납 확인 실패").click();
         await checkClosed();
@@ -310,6 +345,7 @@ async function checkReports({browser,origin,errors,watchPage,workspaceLogin}) {
           await button(dialog,"닫기").click();
         }
       }
+      console.log("PASS reports / D-RPT-26 reply changed, unchanged, omitted, refresh and reopen / "+role+" / "+width+"px");
       console.log("PASS reports / pending station mismatch, reopen, manual refresh, "+entry.decisionStatus+", fee-only, theft conversion / "+role+" / "+width+"px");
     } finally {
       await context.close();

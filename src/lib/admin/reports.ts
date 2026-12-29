@@ -341,7 +341,8 @@ export class UnconfirmedCorrection extends Error {
   }
 }
 
-type Outcome = { text: string; warning: boolean; pendingId?: string; receipt: ReportReceipt };
+const checkLatestReply = "제출한 답변의 반영 여부를 최신 공개 답변에서 확인해 주세요.";
+type Outcome = { text: string; warning: boolean; replyWarning?: string; pendingId?: string; receipt: ReportReceipt };
 
 export function reportOutcome(report: ReportDetail, body: Record<string, unknown>, status: number, data: unknown, tenant: string): Outcome {
   const unknown = new Error("처리 결과를 확인할 수 없습니다. 상세에서 이력을 확인해 주세요.");
@@ -386,11 +387,12 @@ export function reportOutcome(report: ReportDetail, body: Record<string, unknown
     if (typeof rentalResult !== "string" || !allowed.includes(rentalResult)) throw unknown;
     if (handlingMethod === "RETURN_CORRECTION" && detail?.rental?.returnStationId !== returnStationId) {
       const note = stationException(rentalResult, detail);
-      if (note) return { text: note, warning: true, receipt };
+      // The history renders this note. Keep the D-RPT-26 warning independent of it.
+      if (note) return { text: note, warning: true, replyWarning: replyChanged ? checkLatestReply : undefined, receipt };
       throw new UnconfirmedCorrection(receipt);
     }
     // D-RPT-26 preserves a newer reply written while Rental was processing the decision.
-    if (replyChanged) return { text: results[rentalResult] + " 제출한 답변의 반영 여부를 최신 공개 답변에서 확인해 주세요.", warning: true, receipt };
+    if (replyChanged) return { text: results[rentalResult] + " " + checkLatestReply, warning: true, receipt };
     return { text: results[rentalResult], warning: false, receipt };
   }
   if (rentalResult != null || replyChanged) throw unknown;

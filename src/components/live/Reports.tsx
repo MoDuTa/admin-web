@@ -112,6 +112,7 @@ function ReportDialog({ profile, tenantId, reportId, close, updated, receipt, re
     {result && !result.pendingId && !data.decisions.some(item =>
       item.decisionId === result.receipt.decisionId && stationNote(item) === result.text) &&
       <p role={result.warning ? "alert" : "status"}>{result.text}</p>}
+    {result?.replyWarning && <p role="alert">{result.replyWarning}</p>}
     {notice && <p role="alert">{notice}</p>}
     {awaiting && <p role="status">{pendingNotice}</p>}
     <Facts items={{ "신고 번호": reportId, "접수 시각": date(data.receivedAt), "자전거": data.bikeNo,
