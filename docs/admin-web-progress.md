@@ -2,6 +2,54 @@
 
 실행 환경과 로컬 검사 명령은 [README](../README.md)에 정리했다.
 
+## PR 3 자산·현장 운영 · 2026-12-29
+
+[관리자 웹 #15](https://github.com/MoDuTa/admin-web/pull/15) 병합 후 깨끗한 `admin-web-pr1`에서 `origin/develop`의 [085bc77](https://github.com/MoDuTa/admin-web/commit/085bc77aad0869738c1ef89d6a1e7b4024a007bb)을 기준으로 `feat/admin-assets-field-operations`를 시작했다. 기존 작업 트리와 분리 패치는 보존했다. 인증, Redis, 계정, 지자체와 정책 처리 코드는 유지했다.
+
+[API 대조표](pr3-api-coverage.md)에 [백엔드 2abea69](https://github.com/MoDuTa/backend/tree/2abea69d9f24ae0d4e189f7e0577ab8c5461dfea)까지 확인한 변경, 관리자 7개 역할, 실제 구현 여부와 협의할 항목을 기록했다. 기존 59개 명령을 유지했다. 보존했던 후속 37개 중 1개는 동일한 명령 정의를 재사용하고 36개는 요청 검증을 보강했다. BIK-10~12, FOP-41·42를 더해 추가 42개, 누적 101개 명령이다. STN-06 중복을 빼면 메서드와 경로 기준 99개다.
+
+| 영역 | 구현과 확인 결과 | 서비스 연동 대기 |
+|---|---|---|
+| [자전거·단말](pr3-assets.md) | 지자체 등록·종류·연결·차단, 지역별 중앙 조회, 응답 미확인 시 동일 키로 등록 확인 | RNT-15·16 현재 이용 상태·대여소와 1년 이력 |
+| [대여소·비콘](pr3-stations.md) | 등록과 버전 대조, 상태 변경, 전체 커서와 좌표·재고, 설치 조회 및 점검 종료 | 현장 설치 전환, 재고 사본과 실제 지자체별 관할 |
+| [센터·현장 운영](pr3-field-ops.md) | 현장 요약, 원장 변경, 권역 교체·소속 변경과 출발 시간 | FOP-07~13·17·18, BIK-08·09·21, PRD-02~04. #363은 내부용으로 병합됐고 #372는 기사 앱 범위로 미병합이다. |
+| [신고·반납 보정](pr3-reports.md) | 자전거 번호로 연결, 최신 상세 재확인, 공개 답변과 수락·거절·대기 구분 | RNT-14 대여 상세, RNT-30·33 보정 판정과 결과 반영 |
+| [시뮬레이터](pr3-assets.md) | ROOT 전용 5개 조회, 필터와 결제·취소 대상 대조 | 운영 시뮬레이션 미실행. 실제 환경의 조회 데이터 대조 필요 |
+
+[이슈 #16](https://github.com/MoDuTa/admin-web/issues/16)에서 `5a5ebed` 이후 작업 시작 시점까지 병합된 8건을 확인했다. 검증 중 추가된 [백엔드 a6c5676](https://github.com/MoDuTa/backend/commit/a6c567666926643e055b50d196b8122a31cadf8a)까지 총 9건을 대조했다. #352의 대여 증거 처리는 이 화면의 관리자용 계약을 바꾸지 않는다. #374 기준으로 404 지역 미등록과 410 지역 이용 불가 시 해당 업무의 조회·변경·지연 응답을 차단하고 로그인과 중앙 업무를 유지한다. 대여소 변경 버전·마커, 자전거 응답 형태, 센터 집계·권역 누락, 신고 답변·보정 대여소와 오래된 처리 결과도 대조한다. 현재 좌표 분포도에는 도로 배경이 없다. 네이버 지도는 후속 PR 범위다.
+
+### PR 3 로컬 검사
+
+Node 22.24.0과 Python 3.11 환경에서 격리된 소스 사본으로 실행했다. 명령별 시나리오를 따로 실행한 결과는 합산하지 않는다.
+
+| 구분 | 통과 | 내용 |
+|---|---:|---|
+| 기존 단위 | 201 | 기존 업무·권한 기준을 별도로 유지하고 누적 명령 검사를 추가 |
+| PR 3 신규 단위 | 90 | 자전거 8, 대여소·비콘 16, 센터·현장 19, 신고 19, 시뮬레이터 11, 지역 상태 17 |
+| 인증·플랫폼·작업 공간·CI 정책 | 112 | 19 + 30 + 30 + 33 |
+| 자동화 합계 | **403** | 기존 313건 + PR 3 초기 60건 + 보완 30건, 단위 291건 |
+| Chrome 단일 / 공유 Redis | 51 / 54 | 각각의 PASS 항목. 같은 화면 검사를 두 환경에서 실행하므로 합산하지 않음 |
+| 격리 Redis 7.2.16 | 14 | 실제 ACL, 암호화·절대 만료, 동시 갱신, 장애·종료 복구, 계정 업무 처리 |
+
+- `npm ci`, ESLint, TypeScript, 전체 테스트와 Next.js 15.5.29 프로덕션 빌드를 통과했다. 설치 시 의존성 경고 7건(Moderate 5, High 1, Critical 1)이 남아 있다. 패키지와 잠금 파일은 변경하지 않았다.
+- `PREPARE_ECR=false`로 `ci/images.py`의 linux/amd64 프로덕션 빌드·HTTP·OCI 검사를 통과했다. 로컬 사본의 레이블에는 분기 기준 SHA를 사용했다. 별도 실행에서 standalone `node server.js`의 실제 UID 1000, 루프백 GET / 200, Next 정적 리소스 14개와 공개 파일 14개 응답 및 공개 파일 내용, 이미지 내 로컬 설정 제외를 확인했다. ECR 발행은 하지 않았다.
+- 전체 `npm audit`와 `npm audit --omit=dev`는 각각 동일한 7건을 보고했다. 개발 의존성 제외 후에도 shadcn의 execa → [cross-spawn 7.0.6](https://github.com/advisories/GHSA-w3gc-668g-rf8f)과 Next의 [PostCSS 8.4.31](https://github.com/advisories/GHSA-fxqj-rqcc-2cmp)이 남는다. Windows 명령 실행 관련 경고는 Linux 서버와 사용 조건이 다르다. 이미지에는 베이스의 npm용 cross-spawn과 별도 Next 번들, Next 하위 PostCSS가 존재한다. Next 번들의 cross-spawn 버전은 미확인이다. 별도 변경으로 cross-spawn 7.1.1 이상, PostCSS 8.5.23 이상을 포함하는 호환 조합부터 검증한다. Moderate는 Next·shadcn·ts-morph·@ts-morph/common·minimatch이며 Next 16 메이저 변경은 이번에 적용하지 않았다.
+- 지역 전환 신규 검사에서 Next 라우트 알림용 빈 요소를 업무 경고로 집계하던 문제를 바로잡았다. 업무 경고 및 이전 지자체 안내 문구가 남지 않는지 모두 확인했다. 1440px에서 410·404 이후 새 지자체와 중앙 계정 조회, 390px에서 커서 도중 중단과 변경 미확인 안내를 검증했다.
+- 초기 Chrome 전체 검사에서 현장 운영 화면의 두 요청이 끝나기 전에 세션 오류를 주입하던 순서 문제를 확인했다. 센터 현황과 출발 시간 로딩을 기다리고 Redis 복구 후 대여소 빈 목록도 확인하도록 수정했다. 네트워크와 콘솔 오류 검사를 유지한 채 두 구성 모두 통과했다.
+- 1440px와 390px에서 모의 서울·대전 데이터 구분, 지도 중간 실패와 재조회, 목록·마커 연동, 등록·변경·점검, 기사 소속, 반납 보정 200 수락·거절과 202 대기, 운영진 조회 및 기존 인증·계정·정책 시나리오를 확인했다.
+- 실제 Chrome·Next.js와 격리 Redis를 사용했다. Gateway와 업무 서비스는 로컬 모의 응답을 사용했다. 미구현 API의 계약 검사는 서버 연동 실적에서 제외한다. 승인된 로컬 백엔드와 테스트 계정이 없어 실제 Gateway·업무 서비스 조합, 배포 경로, 실제 단말과 사본 반영은 미검증이다.
+- `git diff --check`와 미추적 신규 파일 33개의 개별 공백 검사도 통과했다. 기존 파일과 신규 파일을 모두 포함해 작업 폴더의 내용이 검증 사본과 일치하는지 확인했다.
+
+### PR 3 변경 파일
+
+| 위치 | 수정 | 신규 |
+|---|---|---|
+| 루트·문서 | `README.md`, `docs/admin-web-progress.md` | `docs/pr3-api-coverage.md`, `pr3-assets.md`, `pr3-stations.md`, `pr3-field-ops.md`, `pr3-reports.md` |
+| `src/lib/admin` | `navigation.ts`, `registry.ts`, `client.ts`, `gateway.ts` | `region.ts`, `bikes.ts`, `stations.ts`, `field.ts`, `reports.ts`, `simulator.ts` |
+| `src/components/live` | `Screen.tsx` | `RegionalPanel.tsx`, `AssetParts.tsx`, `Bikes.tsx`, `Stations.tsx`, `StationForms.tsx`, `StationMap.tsx`, `Field.tsx`, `FieldCenters.tsx`, `FieldSchedule.tsx`, `Reports.tsx`, `Simulator.tsx` |
+| `scripts` | `admin-browser.cjs`, `business-browser.cjs` | `assets-browser.cjs`, `stations-browser.cjs`, `field-browser.cjs`, `reports-browser.cjs`, `region-browser.cjs` |
+| `scripts/tests` | `business.test.cjs` | `bikes.test.cjs`, `stations.test.cjs`, `field.test.cjs`, `reports.test.cjs`, `simulator.test.cjs`, `region.test.cjs` |
+
 ## PR 2 업무 화면 · 2026-12-28
 
 [관리자 웹 #13](https://github.com/MoDuTa/admin-web/pull/13)이 병합된 `origin/develop`의 `480393b`에서 `feat/admin-accounts-tenants-policy`를 시작했다. 기존 `admin-web-api`의 명령, 입력 폼, 표, 대화상자, 단위 검사를 업무별로 옮겼다. 보존 패치의 인증·Redis·현장 운영 구현은 적용하지 않았다. 기존 `/internal/admin/run`과 로그인 세션을 사용한다.
@@ -56,7 +104,7 @@
 | [약관·정책·상품](pr2-policy.md) | 8 | 2 | 10 | [#97](https://github.com/MoDuTa/backend/pull/97) · [#144](https://github.com/MoDuTa/backend/pull/144) · [#200](https://github.com/MoDuTa/backend/issues/200) · [#203](https://github.com/MoDuTa/backend/pull/203) |
 | 합계 | 48 | 11 | 59 | 신규 TNT-04~08·19~22와 POL-14·15 |
 
-기존 명령 중 37개는 후속 범위다. 자전거 8, 대여소 6, 비콘 2, 점검 종료 1, 신고 9, 센터·관할·기사 배정 6, 시뮬레이터 5개다. PR 3에서 자산·현장 운영·재배치·신고·반납 보정과 함께 최신 API 제공 여부와 화면 범위를 다시 확인한다. 기사 계정은 이번 범위이고 관할 배정은 후속이다.
+PR 2 당시 보존한 후속 명령은 37개다. 자전거 8, 대여소 6, 비콘 2, 점검 종료 1, 신고 9, 센터·관할·기사 배정 6, 시뮬레이터 5개다. [PR 3 대조 결과](pr3-api-coverage.md)에 관할 배정과 재사용 내역을 기록했다.
 
 ### 화면과 역할
 

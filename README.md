@@ -63,8 +63,23 @@ npm run dev
 | 중앙·지자체·플랫폼 계정 및 배송기사 계정 | `/national/accounts`, `/seoul/accounts`, `/platform/accounts`, `/seoul/drivers` | [Account](docs/pr2-account.md) |
 | 참여 지자체 등록, 대표 발급, 운영 준비, 활성화·재개 신청 및 처리 | `/national/tenants`, `/seoul/preparation` | [Tenant](docs/pr2-tenant.md) |
 | 플랫폼 약관, 지자체 원문·요금·운영시간, 이용권 상품 | `/national/terms`, `/seoul/policies`, `/seoul/policies?view=products` | [Policy](docs/pr2-policy.md) |
+| 지자체·행안부 자전거 조회, 자전거 등록과 단말 관리 | `/seoul/bicycles`, `/national/bicycles` | [Bike](docs/pr3-assets.md) |
+| 대여소·비콘 점검과 전체 좌표 지도·재고 | `/seoul/stations`, `/seoul/beacons`, `/seoul/inventory` | [Station](docs/pr3-stations.md) |
+| 현장 운영, 정비센터, 관할·기사 소속, 재배치 출발 시간 | `/seoul`, `/seoul/centers`, `/seoul/redistribution` | [FieldOps](docs/pr3-field-ops.md) |
+| 지자체 신고·반납 보정, 행안부 미처리 집계와 인계 | `/seoul/reports`, `/national/reports` | [Report](docs/pr3-reports.md) |
+| 운영진 시뮬레이터 상태와 이력 조회 | `/platform/simulator` | [Simulator](docs/pr3-assets.md) |
 
-업무 화면은 정상 로그인 후 역할에 따라 표시됩니다. `/seoul`은 기존 화면 주소이며 실제 지자체는 세션에서 결정됩니다. 로그인한 이용자의 업무 권한과 입력을 확인한 다음 등록된 59개 명령만 `POST /internal/admin/run`에서 전달합니다. 변경 요청은 실제 서버에 반영될 수 있으므로 연동 검사에는 허가된 로컬 테스트 데이터만 사용하세요.
+업무 화면은 정상 로그인 후 역할에 따라 표시됩니다. `/seoul`은 기존 화면 주소이며 실제 지자체는 세션에서 결정됩니다. 로그인한 이용자의 업무 권한과 입력을 확인한 다음 등록된 101개 명령만 `POST /internal/admin/run`에서 전달합니다. 변경 요청은 실제 서버에 반영될 수 있으므로 연동 검사에는 허가된 로컬 테스트 데이터만 사용하세요.
+
+관리자 웹 `085bc77`과 백엔드 `a6c5676`까지 대조해 [업무 API 대조표](docs/pr3-api-coverage.md)에 기존 59개와 추가 42개 명령을 정리했습니다. 메서드와 경로 조합은 99개입니다. 대여소 정보·운영 상태·긴급 중지의 세 명령이 같은 PATCH를 사용합니다.
+
+지도에서는 지자체 전체 지점을 순차 조회합니다. 부분 조회 안내가 남아 있으면 보이는 숫자는 수신한 지점만 집계한 값입니다. 현재 지도는 등록 좌표 기반 분포도입니다. 도로 배경과 자전거 GPS 경로는 제공하지 않습니다. 네이버 지도 연동은 후속 PR에서 다룹니다. 대여소를 선택하면 상세의 거치대 수와 재고를 확인할 수 있습니다.
+
+### 지역 업무를 이용할 수 없을 때
+
+- `404 GWY_TENANT_NOT_FOUND`면 지자체 번호를 확인하세요. `410 GWY_TENANT_REMOVED`는 지역 차단·철거에 공통으로 쓰이므로 두 상태를 추측하지 않습니다.
+- 두 경우 모두 해당 화면의 추가 조회와 변경을 중단하고 이전 결과를 지웁니다. 로그인과 독립된 중앙 업무는 유지합니다. 중앙 관리자는 다른 지자체를 선택할 수 있습니다. 소속이 고정된 경우 운영 상태를 확인하세요.
+- 변경 도중 중단됐다면 업무 재개 후 최신 결과를 먼저 확인하세요. 일반 404, 권한 오류, 통신 장애는 [별도로 처리](docs/pr3-api-coverage.md#지역-상태와-화면-처리)합니다.
 
 ### 처리 결과를 확인할 수 없을 때
 
@@ -77,11 +92,14 @@ npm run dev
 - 약관은 저장 후 버전별 상세에서 원문과 요약을 대조합니다. **약관 상세 다시 확인**은 조회만 수행합니다. 저장 결과가 불확실하면 새 요청을 보내기 전에 창을 닫고 목록의 **조회**와 버전 상세에서 실제 반영 여부를 확인하세요.
 - 이용권 판매 중지 시 시행 직전 가격을 입력하세요. 교체할 인상 예약의 가격은 기준에서 제외합니다. 선행 예약이 있을 수 있으므로 예약 변경의 최종 판정은 [POL-14 검토 결과](docs/pr2-policy.md)를 따릅니다.
 
-`npm run test:browser`는 업무·인증용 모의 Gateway와 임시 Next 서버를 실행합니다. 이 검사는 실제 백엔드에 데이터를 등록하지 않습니다. 조회 실패·재시도, 소속 차단, 계정·지자체 발급, 활성화 신청과 처리, 약관·운영 정책·상품 검토 및 저장까지 확인합니다.
+- 자전거·대여소·센터 등록 결과가 불분명하면 대화상자에서 같은 입력과 요청 번호로 재확인합니다. 창을 닫은 후에는 등록 목록을 먼저 조회하세요.
+- 반납 보정 요청에는 반납 대여소 번호가 필요합니다. 거절되면 서버 사유와 최신 상태를 확인하고, 확인 중이면 상세를 새로고침하세요. 최종 시각과 요금은 서버가 정합니다.
+
+`npm run test:browser`는 업무·인증용 모의 Gateway와 임시 Next 서버를 실행합니다. 이 검사는 실제 백엔드에 데이터를 등록하지 않습니다. 조회 실패·재시도, 소속 차단, 계정·지자체 발급, 활성화 신청과 처리, 약관·운영 정책·상품 검토 및 저장, 자산·지도·센터·기사 소속·출발 시간, 신고 처리와 시뮬레이터 조회를 확인합니다.
 
 ## 플랫폼 화면 확인
 
-행안부와 지자체의 기존 목업 소스와 디자인 자산을 보존합니다. 아직 연결되지 않은 자산·현장 운영 업무는 준비 상태로 표시합니다. 미리보기 설정은 ROOT에만 적용합니다.
+행안부와 지자체의 기존 목업 소스와 디자인 자산을 보존합니다. 현재 대여소와 이용 상태 이력, AI 예측, 재배치 작업 배정·회수·정비 등 관련 관리자 API가 준비되지 않은 기능은 준비 상태로 표시합니다. 미리보기 설정은 ROOT에만 적용합니다.
 
 ROOT로 인증하면 `/platform`의 운영 개요와 `/platform/uptime`의 지자체별 운영시간을 볼 수 있습니다. 데이터 제공 전에는 카드와 차트 영역에 연동 준비 상태를 표시합니다. 기존 시연 화면은 두 원점이 루프백인 로컬 서버에서 `ADMIN_WEB_LOCAL_MODE=true`, `ADMIN_PLATFORM_PREVIEW=true`로 설정하고 재시작한 후 확인합니다. 로그인과 권한 검사는 동일합니다. 브라우저 검사에서는 격리된 모의 Gateway로 실제 계정 없이 두 표시 모드를 확인합니다.
 
@@ -101,6 +119,8 @@ sh scripts/check-session-redis.sh
 ```
 
 Python 검사는 3.11 이상을 사용합니다. 브라우저 검사는 설치된 Chrome, 빌드된 standalone 서버와 테스트 전용 로컬 HTTP Gateway를 사용합니다. 격리된 테스트용 Redis 주소를 `ADMIN_SESSION_REDIS_URL=redis://127.0.0.1:포트`로 주고 실행하면 두 Next 서버 사이의 갱신과 로그아웃도 확인합니다. Redis 검사는 Docker에서 호스트 포트 없이 임시 Redis 7.2와 Node 22를 띄워 ACL, 만료, 암호화, 동시 갱신, 연결 단절과 프로세스 강제 종료를 확인합니다. 실제 Gateway·ElastiCache·CloudFront 검증은 별도입니다. 개발 출력은 `.next-dev`, 프로덕션 출력은 `.next`입니다.
+
+[PR 3 로컬 검사](docs/admin-web-progress.md#pr-3-로컬-검사)에서 자동화 403건, Chrome 단일 서버 51개 항목·공유 Redis 두 서버 54개 항목, 격리 Redis 14개 항목, linux/amd64 Docker 이미지의 비루트 기동·HTTP·정적 파일·OCI 검사가 통과했습니다. 실제 Chrome과 Next.js를 사용했고 업무 API는 로컬 모의 Gateway로 확인했습니다. 실제 백엔드와 연동한 검증은 남아 있습니다.
 
 [PR #15 로컬 검사](docs/admin-web-progress.md#pr-2-로컬-검사)에서 단위 201건과 인증·플랫폼·작업 공간·CI 정책 112건이 통과했습니다. 별도로 Chrome 단일 서버 33개 항목, 공유 Redis 두 서버 36개 항목, 격리 Redis 14개 항목과 Docker 이미지 검사를 통과했습니다. Chrome은 모의 Gateway를 사용했으며 실제 Gateway·Account·Tenant·Policy 통합은 미검증입니다.
 
