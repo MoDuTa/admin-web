@@ -20,13 +20,13 @@
 
 ### PR #17 리뷰 시점
 
-[백엔드 563b67b](https://github.com/MoDuTa/backend/compare/a6c567666926643e055b50d196b8122a31cadf8a...563b67b93c5e062016de16c781121e3799e74be3)까지 재확인했다. 추가된 [#433](https://github.com/MoDuTa/backend/pull/433)은 1년이 지난 대여와 조회 기간에 대한 명세 변경이다. 검증 중 병합된 [#422](https://github.com/MoDuTa/backend/pull/422)까지 [추가 대조](https://github.com/MoDuTa/backend/compare/563b67b93c5e062016de16c781121e3799e74be3...6aea49e671869fae00e6939b7b50f5c2b56aa1fd)했다. 이관 회원 보관·파기 기준은 아래 관리자 계약을 변경하지 않는다. [후속 변경 f663cf9까지](https://github.com/MoDuTa/backend/compare/6aea49e671869fae00e6939b7b50f5c2b56aa1fd...f663cf9442912a81b787b347f07008f013eb08e3) Account·Mileage와 철거 전 이용 내역 인수 관련 변경을 확인했다. 리뷰 대상인 자산·현장 운영·신고의 계약은 유지된다. 이번 수정은 기존 관리자 명령을 재사용하며 101개 명령과 메서드·경로 조합 99개를 유지한다.
+[백엔드 563b67b](https://github.com/MoDuTa/backend/compare/a6c567666926643e055b50d196b8122a31cadf8a...563b67b93c5e062016de16c781121e3799e74be3)까지 재확인했다. 추가된 [#433](https://github.com/MoDuTa/backend/pull/433)은 1년이 지난 대여와 조회 기간에 대한 명세 변경이다. 검증 중 병합된 [#422](https://github.com/MoDuTa/backend/pull/422)까지 [추가 대조](https://github.com/MoDuTa/backend/compare/563b67b93c5e062016de16c781121e3799e74be3...6aea49e671869fae00e6939b7b50f5c2b56aa1fd)했다. 이관 회원 보관·파기 기준은 아래 관리자 계약을 변경하지 않는다. [후속 변경 f663cf9까지](https://github.com/MoDuTa/backend/compare/6aea49e671869fae00e6939b7b50f5c2b56aa1fd...f663cf9442912a81b787b347f07008f013eb08e3) Account·Mileage와 철거 전 이용 내역 인수 관련 변경을 확인했다. 리뷰 대상인 자산·현장 운영·신고의 계약은 유지된다. [a4b202e까지](https://github.com/MoDuTa/backend/compare/f663cf9442912a81b787b347f07008f013eb08e3...a4b202e4fbb4bf89061140d519cb8849ea8ad63b)의 시민 신고 접수 시 잠근 대여소 검증, Bike 내부 이벤트, 이관 도구 변경도 관리자 요청 경로와 응답 계약에 영향이 없다. 이번 수정은 기존 관리자 명령을 재사용하며 101개 명령과 메서드·경로 조합 99개를 유지한다.
 
 | 기존 API | 이번 검증 기준 |
 |---|---|
 | [BIK-20·03](pr3-assets.md) | 미확인 차단은 입력 고정 후 동일 키로 확인한다. 성공 시 목록과 동일 자전거 상세를 갱신한다. |
 | [BIK-10~12, FOP-02·05·06](pr3-field-ops.md) | 불완전한 센터 원장 수정 차단, 저장 직전 대상 센터와 기사 상태 재확인. 조회와 PATCH 사이의 경쟁은 조건부 변경 계약이 필요하다. |
-| [RPT-05·06·09·10](pr3-reports.md) | 최초 요청·결정 이력·수락 결과의 반납 대여소 대조. 서버의 정기 재확인과 관리자의 수동 조회를 구분한다. |
+| [RPT-05·06·09·10](pr3-reports.md) | 최초 요청·결정 이력·수락 결과의 반납 대여소 대조. 요금 차수만 있는 정정 접수와 도난 전환 종료의 반납처 미기록을 구분하고, 서버의 정기 재확인과 관리자의 수동 조회를 구분한다. |
 
 ## 지역 상태와 화면 처리
 

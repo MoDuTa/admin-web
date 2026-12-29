@@ -100,6 +100,14 @@ function handleReports({req,url,body,send,actor}) {
       decision.decisionStatus = "PENDING";
       report.status = "IN_PROGRESS";
       status = 202;
+    } else if (reportId === uuid(4)) {
+      report.status = "CLOSED";
+      Object.assign(decision,{rentalResult:"FIX_ACCEPTED",resultDetail:{fee:{feeRevision:2,isFeeChanged:true}}});
+    } else if (reportId === uuid(5)) {
+      report.status = "CLOSED";
+      Object.assign(decision,{rentalResult:"FIXED",resultDetail:{
+        rental:{rentalId:report.rentalId,endedAt:stamp,status:"ENDED",endReason:"THEFT_CONVERTED",returnStationId:null},
+      }});
     } else if (!report.decisions.length) {
       Object.assign(decision,{decisionStatus:"REJECTED",rentalResult:"REJECTED",rejectCode:"STATION_NOT_FOUND"});
     } else {
@@ -258,7 +266,51 @@ async function checkReports({browser,origin,errors,watchPage,workspaceLogin}) {
       assert.equal(await dialog.locator('option[value="CORRECTION"]').count(),name === "other" ? 1 : 0);
       assert.equal(state.decisions,4);
       assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth+1));
-      console.log("PASS reports / pending station mismatch, reopen, manual refresh, "+entry.decisionStatus+" / "+role+" / "+width+"px");
+      await button(dialog,"닫기").click();
+
+      // Separate reports so that neither exception can inherit a previous decision or receipt.
+      for (const [id,label] of [[4,/정정 접수 · 반납처 미확인/],[5,/도난 전환 · 반납처 미기록/]]) {
+        const next = {...scenario(tenant).rows[0],reportId:uuid(id),rentalId:tenant+"-"+uuid(10+id),
+          elapsedMinutes:30+id,hasReply:true,publicReply:"확인 중입니다.",repliedAt:stamp};
+        state.rows = [next];
+        await button(page,"새로고침").click();
+        const target = page.getByRole("row").filter({hasText:next.elapsedMinutes+"분"});
+        await button(target,"반납 확인 실패").click();
+        await correction();
+        const before = state.decisions;
+        await submit();
+        const checkClosed = async () => {
+          await dialog.getByText("반납 확인 실패 · 종료").waitFor();
+          await dialog.getByRole("heading",{name:"결정 이력"}).waitFor();
+          await dialog.getByText(label).waitFor();
+          assert.equal(await dialog.locator('option[value="CORRECTION"]').count(),0);
+          assert.equal(await dialog.getByText(/보정이 완료/).count(),0);
+          assert.equal(await button(dialog,"공개 답변 저장").count(),central ? 0 : 1);
+          assert.equal(state.decisions,before+1);
+        };
+        await checkClosed();
+        await button(dialog,"닫기").click();
+        await button(target,"반납 확인 실패").click();
+        await checkClosed();
+        if (!central && id === 4) {
+          const reply = "요금 정정이 접수됐습니다.";
+          const replies = state.replies;
+          await dialog.locator('textarea[name="publicReply"]').fill(reply);
+          await button(dialog,"공개 답변 저장").click();
+          await dialog.getByText("공개 답변을 저장했습니다.").waitFor();
+          await dialog.locator("p").filter({hasText:reply}).waitFor();
+          assert.equal(state.replies,replies+1);
+          await checkClosed();
+        }
+        await button(dialog,"닫기").click();
+        if (name === "town") {
+          await page.reload();
+          await button(target,"반납 확인 실패").click();
+          await checkClosed();
+          await button(dialog,"닫기").click();
+        }
+      }
+      console.log("PASS reports / pending station mismatch, reopen, manual refresh, "+entry.decisionStatus+", fee-only, theft conversion / "+role+" / "+width+"px");
     } finally {
       await context.close();
       work.delete(name);

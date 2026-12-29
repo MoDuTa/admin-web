@@ -50,10 +50,14 @@ ROOT·ACCOUNT_OPERATOR·BILLING_OPERATOR는 접근할 수 없다. 업무 요청�
 | 확인 단계 | 대조와 안내 |
 |---|---|
 | 202 `PENDING` | RPT-05·09에서 같은 결정 이력을 찾고 결정 유형·처리 방식과 반납 대여소를 최초 요청과 대조한다. 결과를 기다리는 동안 새 처리를 제출할 수 없다. |
-| 200 수락 또는 대기 후 수락 | 최초 요청, 해당 이력의 `returnStationId`, `resultDetail.rental.returnStationId`가 모두 같아야 한다. 같은 결정 번호라도 두 응답 값이 모두 다른 대여소라면 완료 표시와 재제출을 막고 다시 조회하도록 안내한다. 필수값이 없어도 동일하게 처리한다. `FIX_ACCEPTED`에 요금 차수만 있는 서버 테스트 사례에서는 정정 접수와 반납처 확인을 구분한다. |
+| 200 수락 또는 대기 후 수락 | 일반 반납 보정은 최초 요청, 해당 이력의 `returnStationId`, `resultDetail.rental.returnStationId`가 모두 같아야 한다. 같은 결정 번호라도 두 응답 값이 모두 다른 대여소라면 완료 표시와 재제출을 막고 다시 조회하도록 안내한다. 아래 두 경우를 제외한 필수값 누락도 동일하게 처리한다. |
+| 정정 접수 · 반납처 미확인 | [한일님 의견](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082619021)과 Report 통합 테스트를 반영했다. `FIX_ACCEPTED`에 대여 객체가 없고 유효한 `fee.feeRevision`이 있으면 요금 정정 접수로 안내한다(D-RPT-21). |
+| 도난 전환 · 반납처 미기록 | [규성님 의견](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082605658)과 Rental F-RNT-07 A1-2, D-RNT-84 및 ERD를 반영했다. 수락된 `FIXED` 또는 `FIX_ACCEPTED`에서 대여가 `ENDED`, 종료 사유가 `THEFT_CONVERTED`이고 반납처가 명시적 null이면 상세를 유지한다. 필드가 누락되거나 다른 번호가 오면 허용하지 않는다. |
 | 거절 | 제출한 반납 대여소와 결정 이력을 비교한다. 거절 응답의 현재 대여 상태는 기존 반납처를 포함할 수 있다. 거절 사유와 최신 상태를 확인한 다음 필요할 때 새 결정을 제출한다. |
 
-[CodeRabbit 후속 의견](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082572251)에 따라 반납처 불일치 시 **반납 대여소 비교**에서 신고·결정 번호와 최초 요청, 결정 이력, 수락 결과의 대여소 번호만 읽기 전용으로 제공한다. 없는 반납처는 ‘확인 불가’로 표시한다. 같은 관할·신고·결정, 버전과 처리 방식이 확인되지 않거나 식별자 형식이 잘못되면 비교 정보를 숨긴다. 원문·내부 메모와 입력 폼은 표시하지 않는다. **다시 시도**는 상세 조회만 실행한다.
+두 예외에서도 결정 이력의 반납처는 필수이며 최초 요청이 있으면 반드시 일치해야 한다. 반납처 확인 완료로 표시하거나 보정을 반복하지 않는다. 종료 신고의 상세·결정 이력을 다시 열 수 있고 지자체는 공개 답변을 저장할 수 있다. 중앙 관리자는 종료 건을 조회만 한다. API-RNT-30 실제 연동은 미검증이다.
+
+[환우님](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082603986)과 [CodeRabbit 후속 의견](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082572251)에 따라 반납처 불일치 시 **반납 대여소 비교**에서 신고·결정 번호와 최초 요청, 결정 이력, 수락 결과의 대여소 번호만 읽기 전용으로 제공한다. 없는 반납처는 ‘확인 불가’로 표시한다. 같은 관할·신고·결정, 버전과 처리 방식이 확인되지 않거나 식별자 형식이 잘못되면 비교 정보를 숨긴다. 원문·내부 메모와 입력 폼은 표시하지 않는다. **다시 시도**는 상세 조회만 실행한다.
 
 [규성님 의견](https://github.com/MoDuTa/admin-web/pull/17#pullrequestreview-6540446023)에 따라 서버의 자동 확인과 화면의 수동 조회를 구분했다. [결정 처리](https://github.com/MoDuTa/backend/blob/563b67b/services/report/src/main/java/com/moduta/report/application/decision/DecideReport.java)는 결과를 받지 못하면 같은 결정 번호로 즉시 한 번 더 확인한다. 그래도 결과가 불명확하면 202로 답한다. [스케줄러](https://github.com/MoDuTa/backend/blob/563b67b/services/report/src/main/java/com/moduta/report/infra/scheduler/TheftHoldRealertScheduler.java)는 기본 설정에서 한국 시간 기준 10분마다 [결정 재확인](https://github.com/MoDuTa/backend/blob/563b67b/services/report/src/main/java/com/moduta/report/application/alert/RecheckPendingDecisions.java)을 실행한다. [10분 경과 기준](https://github.com/MoDuTa/backend/blob/563b67b/services/report/src/main/java/com/moduta/report/application/alert/RecheckPendingIntakes.java)은 결정 시각에 적용된다. 따라서 첫 정기 재확인까지 약 10~20분이 걸릴 수 있다. 연동 장애가 계속되거나 운영 설정이 달라지면 더 늦어질 수 있다.
 

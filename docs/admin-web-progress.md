@@ -33,6 +33,8 @@
 
 [CodeRabbit 재검토](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082572251)에서 지적한 반납처 불일치 화면은 기존 빌드에서 비교값 5개가 모두 누락됐다. 검증된 동일 신고·결정에 한해 최초 요청, 이력과 수락 결과를 읽기 전용으로 표시한다. 기존 Chrome 불일치 시나리오에 창 재열기, 비교값 검증, 다른 신고 및 정상화 이후 비교 정보 제거 검사를 포함했다. [백엔드 후속 변경](https://github.com/MoDuTa/backend/compare/6aea49e671869fae00e6939b7b50f5c2b56aa1fd...f663cf9442912a81b787b347f07008f013eb08e3)은 Account·Mileage와 철거 전 인수 검증에 관한 변경으로 이번 여섯 항목의 계약에 영향이 없다.
 
+[한일님](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082619021)과 [규성님](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082605658)이 재검토에서 짚은 정정 접수와 도난 전환 종료를 [별도 조건](pr3-reports.md#반납-보정-확인과-대기-안내)으로 검증한다. 정상 상세가 차단되는 문제를 재현하고 응답·이력·재진입 검사를 추가했다. [환우님](https://github.com/MoDuTa/admin-web/pull/17#discussion_r5082603986)의 읽기 전용 비교 제안은 CodeRabbit 의견과 함께 반영했다. Chrome 신고 시나리오에 두 예외와 지자체 종료 신고 답변 수정, 중앙 종료 신고 조회 전용 조건을 포함했다.
+
 ### PR 3 로컬 검사
 
 Node 22.24.0과 Python 3.11 환경에서 격리된 소스 사본으로 실행했다. 명령별 시나리오를 따로 실행한 결과는 합산하지 않는다.
@@ -41,14 +43,14 @@ Node 22.24.0과 Python 3.11 환경에서 격리된 소스 사본으로 실행했
 |---|---:|---|
 | 기존 단위 | 201 | 기존 업무·권한 기준을 별도로 유지하고 누적 명령 검사를 추가 |
 | PR 3 최초 제출 단위 | 90 | 자전거 8, 대여소·비콘 16, 센터·현장 19, 신고 19, 시뮬레이터 11, 지역 상태 17 |
-| PR #17 리뷰 추가 단위 | 39 | 단말 5, 정비센터 원장 3, 기사 소속 20, 신고 11(비교 정보 2건 포함) |
+| PR #17 리뷰 추가 단위 | 44 | 단말 5, 정비센터 원장 3, 기사 소속 20, 신고 16(비교 정보 2건, 수락 예외 5건 포함) |
 | 인증·플랫폼·작업 공간·CI 정책 | 112 | 19 + 30 + 30 + 33 |
-| 자동화 합계 | **442** | 기존 403건 + 리뷰 보완 39건, 단위 330건 |
+| 자동화 합계 | **447** | 기존 403건 + 리뷰 보완 44건, 단위 335건 |
 | Chrome 단일 / 공유 Redis | 62 / 65 | 각각의 PASS 항목. 같은 화면 검사를 두 환경에서 실행하므로 합산하지 않음 |
 | 격리 Redis 7.2.16 | 14 | 실제 ACL, 암호화·절대 만료, 동시 갱신, 장애·종료 복구, 계정 업무 처리 |
 
 - `npm ci`, ESLint, TypeScript, 전체 테스트와 Next.js 15.5.29 프로덕션 빌드를 통과했다. 설치 시 의존성 경고 7건(Moderate 5, High 1, Critical 1)이 남아 있다. 패키지와 잠금 파일은 변경하지 않았다.
-- `PREPARE_ECR=false`로 `ci/images.py`의 linux/amd64 프로덕션 빌드·HTTP·OCI 검사를 통과했다. 로컬 사본의 레이블에는 각 검증 전 HEAD `31df205`와 `1f0e958`을 사용했다. 별도 실행에서 standalone `node server.js`의 실제 UID 1000, 루프백 GET / 200, Next 정적 리소스 14개와 공개 파일 14개 응답 및 공개 파일 내용, 이미지 내 로컬 설정 제외를 확인했다. ECR 발행은 하지 않았다.
+- `PREPARE_ECR=false`로 `ci/images.py`의 linux/amd64 프로덕션 빌드·HTTP·OCI 검사를 통과했다. 로컬 사본의 레이블에는 각 검증 전 HEAD `31df205`, `1f0e958`, `df36c4c`를 사용했다. 별도 실행에서 standalone `node server.js`의 실제 UID 1000, 루프백 GET / 200, Next 정적 리소스 14개와 공개 파일 14개 응답 및 공개 파일 내용, 이미지 내 로컬 설정 제외를 확인했다. ECR 발행은 하지 않았다.
 - 전체 `npm audit`와 `npm audit --omit=dev`는 각각 동일한 7건을 보고했다. 개발 의존성 제외 후에도 shadcn의 execa → [cross-spawn 7.0.6](https://github.com/advisories/GHSA-w3gc-668g-rf8f)과 Next의 [PostCSS 8.4.31](https://github.com/advisories/GHSA-fxqj-rqcc-2cmp)이 남는다. Windows 명령 실행 관련 경고는 Linux 서버와 사용 조건이 다르다. 이미지에는 베이스의 npm용 cross-spawn과 별도 Next 번들, Next 하위 PostCSS가 존재한다. Next 번들의 cross-spawn 버전은 미확인이다. 별도 변경으로 cross-spawn 7.1.1 이상, PostCSS 8.5.23 이상을 포함하는 호환 조합부터 검증한다. Moderate는 Next·shadcn·ts-morph·@ts-morph/common·minimatch이며 Next 16 메이저 변경은 이번에 적용하지 않았다.
 - 지역 전환 신규 검사에서 Next 라우트 알림용 빈 요소를 업무 경고로 집계하던 문제를 바로잡았다. 업무 경고 및 이전 지자체 안내 문구가 남지 않는지 모두 확인했다. 1440px에서 410·404 이후 새 지자체와 중앙 계정 조회, 390px에서 커서 도중 중단과 변경 미확인 안내를 검증했다.
 - 초기 Chrome 전체 검사에서 현장 운영 화면의 두 요청이 끝나기 전에 세션 오류를 주입하던 순서 문제를 확인했다. 센터 현황과 출발 시간 로딩을 기다리고 Redis 복구 후 대여소 빈 목록도 확인하도록 수정했다. 네트워크와 콘솔 오류 검사를 유지한 채 두 구성 모두 통과했다.

@@ -388,3 +388,58 @@ test("RPT-05·09 관할·신고·버전·결정이 불확실하면 대조 정보
     correctionHistory("invalid",otherStation),correctionHistory(otherStation,"invalid")])
     assert.equal(stationComparison(changed,reportId,"002",receipt),undefined);
 });
+
+const feeReceipt = {rentalResult:"FIX_ACCEPTED",resultDetail:{fee:{feeRevision:2,isFeeChanged:true}}};
+const theftRental = {...accepted.resultDetail.rental,endReason:"THEFT_CONVERTED",returnStationId:null};
+const theftReceipt = {rentalResult:"FIXED",resultDetail:{rental:theftRental}};
+function returnHistory(response) {
+  const row = correctionHistory(stationId,stationId);
+  Object.assign(row.decisions[0],response);
+  return row;
+}
+
+for (const [name,response] of [["요금 차수만 있는 정정 접수",feeReceipt],["반납처 없는 도난 전환",theftReceipt]]) {
+  test("RPT-05·09 "+name+" 이후 202 재조회와 재진입에서 상세·답변 유지", () => {
+    const row = returnHistory(response);
+    const pending = result(202,pendingDecision).receipt;
+    assert.ok(validDetail(row,reportId,"002"));
+    assert.ok(sameTarget(row,row,"002"));
+    assert.ok(reflectsReceipt(row));
+    assert.ok(reflectsReceipt(row,pending));
+    assert.equal(stationComparison(row,reportId,"002",pending),undefined);
+    assert.deepEqual(optionsFor(row),[]);
+    assert.deepEqual(reportBody(row,reply),{version:row.version,publicReply:"접수했습니다."});
+    row.decisions[0].returnStationId = otherStation;
+    assert.equal(reflectsReceipt(row,pending),false);
+    row.decisions[0].returnStationId = null;
+    assert.equal(validDetail(row,reportId,"002"),false);
+    assert.equal(reflectsReceipt(row,pending),false);
+  });
+
+  test("RPT-06·10 "+name+" 즉시 수락은 반납처 확정과 구분", () => {
+    const saved = result(200,{...accepted,...response});
+    assert.ok(saved.warning);
+    assert.match(saved.text,response === feeReceipt ? /정정 접수.*반납 대여소/ : /도난 전환/);
+    assert.doesNotMatch(saved.text,/보정이 완료/);
+    assert.ok(reflectsReceipt(returnHistory(response),saved.receipt));
+    assert.equal(saved.receipt.returnStationId,stationId);
+  });
+}
+
+test("RPT-05·09 도난 이외 종료·수락 결과 누락·잘못된 차수는 예외로 인정하지 않음", () => {
+  const pending = result(202,pendingDecision).receipt;
+  for (const response of [
+    ...[{endReason:"ADMIN_RETURN"},{endReason:null},{returnStationId:undefined},
+      {returnStationId:otherStation},{status:"IN_USE"}].map(patch =>
+      ({rentalResult:"FIXED",resultDetail:{rental:{...theftRental,...patch}}})),
+    {rentalResult:"FIXED",resultDetail:feeReceipt.resultDetail},
+    {rentalResult:"FIX_ACCEPTED",resultDetail:null},
+    {rentalResult:"FIX_ACCEPTED",resultDetail:{fee:{feeRevision:0}}},
+    {rentalResult:"FIX_ACCEPTED",resultDetail:{...feeReceipt.resultDetail,rental:{status:"ENDED",returnStationId:otherStation}}},
+  ]) {
+    const row = returnHistory(response);
+    assert.equal(validDetail(row,reportId,"002"),false);
+    assert.equal(reflectsReceipt(row,pending),false);
+    assert.throws(()=>result(200,{...accepted,...response}));
+  }
+});

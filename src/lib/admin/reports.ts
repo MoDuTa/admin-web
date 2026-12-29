@@ -113,7 +113,7 @@ export function reportBody(report: ReportDetail, fields: Record<string, string>,
 // RPT-05/09 decision history exposes the Rental result returned to Report.
 // Zero and null have different meanings for an unsettled fee.
 type ResultDetail = {
-  rental?: { rentalId?: string; status: string; endedAt?: string | null; returnStationId?: string | null } | null;
+  rental?: { rentalId?: string; status: string; endReason?: string | null; endedAt?: string | null; returnStationId?: string | null } | null;
   fee?: { feeAmount?: number | null; feeRevision: number; isFeeChanged?: boolean } | null;
   bike?: { bikeNo: string } | null;
 };
@@ -227,8 +227,7 @@ function validDetailFields(row: ReportDetail, reportId: string, tenant: string) 
 
 export function validDetail(row: ReportDetail, reportId: string, tenant: string) {
   return validDetailFields(row, reportId, tenant) && row.decisions.every(d =>
-    d.handlingMethod !== "RETURN_CORRECTION" || (!!d.returnStationId &&
-      (d.decisionStatus !== "ACCEPTED" || d.resultDetail?.rental?.returnStationId === d.returnStationId)));
+    d.handlingMethod !== "RETURN_CORRECTION" || matchesStation(d, d.returnStationId));
 }
 
 // Re-read the authoritative report just before a write. A rental request and a
@@ -290,9 +289,25 @@ function receiptDecision(report: ReportDetail, receipt: ReportReceipt) {
     (receipt.decisionStatus === "PENDING" || d.decisionStatus === receipt.decisionStatus));
 }
 
-function matchesStation(entry: ReportDetail["decisions"][number], requested?: string) {
+// D-RPT-21 can acknowledge just a fee revision. Under D-RNT-84 the bike can
+// be recovered while the rental retains its theft end reason and null station.
+function stationException(result: string | null, detail: ResultDetail | null) {
+  const rental = detail?.rental;
+  if (result === "FIX_ACCEPTED" && rental == null && versionNumber(detail?.fee?.feeRevision))
+    return "정정 접수 · 반납처 미확인. 요금 정정이 접수됐으며 반납 대여소 정보는 없습니다.";
+  if ((result === "FIXED" || result === "FIX_ACCEPTED") && rental?.status === "ENDED" &&
+      rental.endReason === "THEFT_CONVERTED" && rental.returnStationId === null)
+    return "도난 전환 · 반납처 미기록. 도난 전환으로 종료된 대여에는 반납 대여소가 기록되지 않습니다.";
+}
+
+export function stationNote(entry: ReportDetail["decisions"][number]) {
+  if (entry.handlingMethod === "RETURN_CORRECTION" && entry.decisionStatus === "ACCEPTED")
+    return stationException(entry.rentalResult, entry.resultDetail);
+}
+
+function matchesStation(entry: ReportDetail["decisions"][number], requested?: string | null) {
   return !!requested && entry.returnStationId === requested &&
-    (entry.decisionStatus !== "ACCEPTED" || entry.resultDetail?.rental?.returnStationId === requested);
+    (entry.decisionStatus !== "ACCEPTED" || entry.resultDetail?.rental?.returnStationId === requested || !!stationNote(entry));
 }
 
 // History may already be final after a 202. A rejection can show an old rental.
@@ -370,9 +385,8 @@ export function reportOutcome(report: ReportDetail, body: Record<string, unknown
   if (allowed.length) {
     if (typeof rentalResult !== "string" || !allowed.includes(rentalResult)) throw unknown;
     if (handlingMethod === "RETURN_CORRECTION" && detail?.rental?.returnStationId !== returnStationId) {
-      // Report may acknowledge a fee revision without a rental snapshot.
-      if (rentalResult === "FIX_ACCEPTED" && detail?.rental == null)
-        return { text: "정정 접수 응답에 반납 대여소가 없습니다. 결정 이력을 확인해 주세요.", warning: true, receipt };
+      const note = stationException(rentalResult, detail);
+      if (note) return { text: note, warning: true, receipt };
       throw new UnconfirmedCorrection(receipt);
     }
     // D-RPT-26 preserves a newer reply written while Rental was processing the decision.

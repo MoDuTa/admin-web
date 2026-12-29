@@ -9,7 +9,7 @@ import type { Menu } from "@/lib/admin/navigation";
 import { call, RequestError } from "@/lib/admin/client";
 import {
   correctionMethods, decisions, methods, optionsFor, pendingNotice, reportBody, reportOutcome, siteResults, statuses, types,
-  stationCheckNotice, stationComparison, UnconfirmedCorrection, validReportPage, validDetail, sameTarget, reflectsReceipt, rejectReason, type ReportDetail, type ReportRow, type ReportReceipt,
+  stationCheckNotice, stationComparison, stationNote, UnconfirmedCorrection, validReportPage, validDetail, sameTarget, reflectsReceipt, rejectReason, type ReportDetail, type ReportRow, type ReportReceipt,
 } from "@/lib/admin/reports";
 import { date, Dialog, Facts, useMutation, useRead, values } from "./AccountParts";
 
@@ -109,7 +109,9 @@ function ReportDialog({ profile, tenantId, reportId, close, updated, receipt, re
   const replyOnly = decision === "REPLY";
   const required = replyOnly || decision === "NO_ISSUE" || decision === "ANSWERED";
   return <Dialog title={subtype(data) + " · " + statuses[data.status]} onClose={close} pending={pending}>
-    {result && !result.pendingId && <p role={result.warning ? "alert" : "status"}>{result.text}</p>}
+    {result && !result.pendingId && !data.decisions.some(item =>
+      item.decisionId === result.receipt.decisionId && stationNote(item) === result.text) &&
+      <p role={result.warning ? "alert" : "status"}>{result.text}</p>}
     {notice && <p role="alert">{notice}</p>}
     {awaiting && <p role="status">{pendingNotice}</p>}
     <Facts items={{ "신고 번호": reportId, "접수 시각": date(data.receivedAt), "자전거": data.bikeNo,
@@ -125,6 +127,10 @@ function ReportDialog({ profile, tenantId, reportId, close, updated, receipt, re
     {data.decisions.length ? data.decisions.map(item => <div key={item.decisionId} className="mb-3">
       <strong>{decisions[item.decision]} · {{ PENDING: "결과 확인 중", ACCEPTED: "수락", REJECTED: "거절" }[item.decisionStatus]}</strong>
       <p className="muted">{date(item.decidedAt)} {item.rejectCode ? rejectReason(item.rejectCode) + " (" + item.rejectCode + ")" : item.rentalResult}</p>
+      {item.handlingMethod === "RETURN_CORRECTION" && <p className="muted">
+        요청 대여소 · {item.returnStationId}
+        {stationNote(item) && <strong className="block">{stationNote(item)}</strong>}
+      </p>}
       {(item.resultDetail?.rental || item.resultDetail?.fee) && <Facts items={{
         "대여 상태": item.resultDetail.rental?.status, "종료 시각": date(item.resultDetail.rental?.endedAt),
         "반납 대여소": item.resultDetail.rental?.returnStationId,
