@@ -97,3 +97,61 @@ test("차단 대상의 연결 상태가 배열이면 단말 차단을 허용할 
   assert.ok(bikeDetail({...detail,blockableBindings:[binding,previous]},"007",bikeNo,false));
   assert.equal(bikeDetail({...detail,blockableBindings:[binding,{...previous,keyState:["PREVIOUS"]}]},"007",bikeNo,false),false);
 });
+
+const { bikeAttempt, validBlockReceipt, blockRejected, blockReflected } = require("../../src/lib/admin/bikes.ts");
+
+test("차단 결과 미확인 중 분실 A → 탈취 B는 차단하고 분실 A 재확인에 최초 키 재사용", () => {
+  const body={bindingId:requestId(),incidentKind:"LOST"};
+  const build=(prior,input=body) => bikeAttempt(prior,local,"bikeBlock",input,{bikeNo},requestId);
+  const first=build();
+  assert.equal(send("bikeBlock",{params:{bikeNo},body,key:first.key}).key,first.key);
+  assert.equal(build(first).key,first.key);
+  assert.throws(()=>build(first,{...body,incidentKind:"STOLEN"}),/차단 결과/);
+  assert.equal(build(first,{...body}).key,first.key);
+  assert.notEqual(build(undefined,{...body,incidentKind:"STOLEN"}).key,first.key);
+});
+
+test("미확인 차단 키는 다른 자전거·단말·소속·세션과 공유하지 않음", () => {
+  const body={bindingId:requestId(),incidentKind:"LOST"};
+  const build=(prior,p=local,no=bikeNo,input=body) => bikeAttempt(prior,p,"bikeBlock",input,{bikeNo:no},requestId);
+  const first=build();
+  for (const [p,no,input] of [[local,"007-000122",body],[local,bikeNo,{...body,bindingId:requestId()}],
+    [{...local,tenantId:"008"},"008-000123",body],[{...local,context:"second"},bikeNo,body]]) {
+    assert.throws(()=>build(first,p,no,input),/차단 결과/);
+    assert.notEqual(build(undefined,p,no,input).key,first.key);
+  }
+  assert.throws(()=>bikeAttempt(first,local,"bikeBind",{}, {bikeNo},requestId),/차단 결과/);
+});
+
+test("자전거 신규 등록 및 연결은 같은 입력 재시도에만 기존 키를 사용", () => {
+  for (const [command,body,params] of [["bikeCreate",{bikeType:"일반"},undefined],
+    ["bikeBind",{deviceId:"D1",configured:true,changeKind:"INITIAL",devicePublicKey:Buffer.alloc(32,1).toString("base64")},{bikeNo}]]) {
+    const build=(previous,input) => bikeAttempt(previous,local,command,input,params,requestId);
+    const first=build(undefined,body);
+    assert.equal(send(command,{params,body,key:first.key}).key,first.key);
+    assert.equal(build(first,body).key,first.key);
+    assert.notEqual(build(first,command==="bikeCreate"?{bikeType:"전기"}:{...body,deviceId:"D2"}).key,first.key);
+  }
+});
+
+test("BIK-20 차단 확정은 대상·사고 구분·시각을 대조하고 계약상 거절과 미확인 구분", () => {
+  const body={bindingId:requestId(),incidentKind:"LOST"};
+  const data={...body,incidentAt:"2026-12-29T00:00:00Z"};
+  assert.ok(validBlockReceipt(data,body));
+  for(const invalid of [{incidentAt:null},{incidentAt:"bad"},{bindingId:requestId()},{incidentKind:"STOLEN"}])
+    assert.equal(validBlockReceipt({...data,...invalid},body),false);
+  for(const [status,code] of [[400,"BIK_INVALID_REQUEST"],[403,"BIK_ACCESS_DENIED"],[404,"BIK_NOT_FOUND"],
+    [409,"BIK_BINDING_CONFLICT"],[409,"BIK_KEY_CONFLICT"]]) assert.ok(blockRejected(status,code));
+  for(const [status,code] of [[0,"NETWORK"],[504,"GWY_UPSTREAM_TIMEOUT"],[503,"BIK_BINDING_CONFLICT"],
+    [403,"GWY_TENANT_MISMATCH"],[409,"ADMIN_CONTEXT"]]) assert.equal(blockRejected(status,code),false);
+});
+
+test("최신 상세에서 차단한 현재·이전 연결 재노출을 거절하고 남아 있는 보류·새 연결은 표시", () => {
+  const current={bindingId:requestId(),keyState:"CURRENT"},previous={bindingId:requestId(),keyState:"PREVIOUS"};
+  const stale={currentBindingId:current.bindingId,blockableBindings:[current,previous]};
+  assert.equal(blockReflected(stale,current.bindingId),false);
+  assert.equal(blockReflected(stale,previous.bindingId),false);
+  assert.ok(blockReflected({...stale,blockableBindings:[current]},previous.bindingId));
+  assert.ok(blockReflected({currentBindingId:null,blockableBindings:[{...previous,keyState:"HELD"}]},current.bindingId));
+  assert.ok(blockReflected({...stale,blockableBindings:[current]},requestId()));
+});

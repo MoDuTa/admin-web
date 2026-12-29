@@ -2,6 +2,7 @@
 // Local Gateway contract fixtures. Never point simulator tests at a deployed service.
 const assert = require("node:assert/strict");
 const id = "019adc55-9131-7542-8901-000000000011";
+const previousId = "019adc55-9131-7542-8901-000000000012";
 const stamp = "2026-12-29T01:00:00Z";
 const keyPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const list = data => ({data,page:{nextCursor:null,size:20}});
@@ -52,13 +53,26 @@ function handleAssets(args) {
   if (req.method==="GET") {
     if (url.pathname===prefix) {
       assert.equal(url.searchParams.get("size"),"20");
-      const rows = list([item]);
-      send(central ? rows : {...rows,counts:{active:1,inspection:0,deviceCheck:0}});
+      current.lists++;
+      const rows = list(current.other ? [item,{...item,bikeNo:current.other}] : [item]);
+      send(central ? rows : {...rows,counts:{active:rows.data.length,inspection:0,deviceCheck:0}});
+    } else if (current.other && url.pathname===prefix+"/"+current.other) {
+      send({data:{...item,bikeNo:current.other,currentBindingId:null,blockableBindings:[],replaceableAt:null}});
     } else {
       assert.equal(url.pathname,prefix+"/"+bikeNo);
+      current.details++;
       const binding = {bindingId:id,deviceId:"TEST-D1",keyState:"CURRENT",boundAt:stamp,expiresAt:null};
-      send({data:central ? item : {...item,currentBindingId:current.bound ? id : null,
-        blockableBindings:current.bound ? [binding] : [],replaceableAt:null}});
+      const stale = current.afterBlock;
+      current.afterBlock=false;
+      if (stale && tenantId==="007") {
+        send({code:"GWY_UPSTREAM_UNAVAILABLE"},503);
+        return true;
+      }
+      const bound = stale || current.bound;
+      const previous = {bindingId:previousId,deviceId:"TEST-D0",keyState:bound?"PREVIOUS":"HELD",
+        boundAt:"2026-12-28T20:00:00Z",expiresAt:"2026-12-30T01:00:00Z"};
+      send({data:central ? item : {...item,currentBindingId:bound ? id : null,
+        blockableBindings:[...(bound?[binding]:[]),...(current.previous?[previous]:[])],replaceableAt:null}});
     }
   } else if (req.method==="PATCH") {
     assert.ok(!central);
@@ -87,11 +101,30 @@ function handleAssets(args) {
       assert.equal(body.configured,true);
       assert.equal(body.deviceId,"TEST-D1");
       current.bound=true;
+      current.previous=true;
       send({data:{bikeNo,status:"SAVED",previousKeyExpiresAt:null,replaceableAt:null}});
     } else {
       assert.equal(url.pathname,prefix+"/"+bikeNo+"/device-blocks");
-      assert.deepEqual(body,{bindingId:id,incidentKind:"LOST"});
-      current.bound=false;
+      const key = req.headers["idempotency-key"];
+      current.blocks.push(key);
+      if (current.blocks.length<=2) {
+        assert.deepEqual(body,{bindingId:id,incidentKind:"LOST"});
+        current.bound=false;
+        if (current.blocks.length===1) {
+          // Bike saved the block, but the first reply was lost or incomplete.
+          if (tenantId==="007") send({code:"GWY_UPSTREAM_TIMEOUT"},504);
+          else send({data:{...body,incidentAt:null}});
+          return true;
+        }
+        assert.equal(key,current.blocks[0]);
+        current.afterBlock=true;
+      } else {
+        assert.equal(current.blocks.length,3);
+        assert.notEqual(key,current.blocks[0]);
+        assert.deepEqual(body,{bindingId:previousId,incidentKind:"STOLEN"});
+        current.previous=false;
+        current.other=tenantId+"-000125";
+      }
       send({data:{...body,incidentAt:stamp}});
     }
   }
@@ -101,7 +134,7 @@ function handleAssets(args) {
 const button = (scope,name) => scope.getByRole("button",{name,exact:true});
 async function bikes(page,central,tenantId) {
   const bikeNo = tenantId+"-000123";
-  current = {tenantId,bikeNo,type:"STANDARD",bound:false,creates:0};
+  current = {tenantId,bikeNo,type:"STANDARD",bound:false,creates:0,lists:0,details:0,blocks:[]};
   await page.goto((central ? "/national" : "/seoul")+"/bicycles");
   if (central) {
     await page.getByLabel("지자체 번호").fill(tenantId);
@@ -149,10 +182,70 @@ async function bikes(page,central,tenantId) {
   await dialog.getByLabel("차단 대상").selectOption(id);
   await dialog.getByLabel("사고 구분").selectOption("LOST");
   await dialog.getByRole("checkbox").check();
-  await button(dialog,"영구 차단").click();
+  const {lists,details}=current;
+  await button(dialog,"영구 차단").evaluate(b=>{ b.click(); b.click(); });
+  await dialog.getByText(/차단 결과가 확인되지 않았습니다/).waitFor();
+  assert.equal(current.blocks.length,1);
+  assert.ok(await dialog.getByLabel("차단 대상").isDisabled());
+  assert.ok(await dialog.getByLabel("사고 구분").isDisabled());
+  assert.ok(await button(dialog,"종류 변경").isDisabled());
+  assert.equal(await dialog.getByText(/사고 단말을 차단했습니다/).count(),0);
+  await button(dialog,"차단 결과 확인").click();
   await page.getByText(/사고 단말을 차단했습니다/).waitFor();
   assert.equal(current.bound,false);
   assert.equal(current.creates,1);
+  const retry=button(dialog,tenantId==="007"?"다시 시도":"다시 조회");
+  await retry.waitFor();
+  assert.equal(current.blocks.length,2);
+  assert.equal(current.details,details+1);
+  assert.equal(await button(dialog,"영구 차단").count(),0);
+  await retry.click();
+  await dialog.getByText("미연결",{exact:true}).waitFor();
+  await dialog.getByText(/재사용 보류 · TEST-D0/).waitFor();
+  await dialog.getByText(/사고 단말을 차단했습니다/).waitFor();
+  await page.waitForLoadState("networkidle");
+  assert.equal(current.blocks.length,2);
+  assert.equal(current.details,details+2);
+  assert.equal(current.lists,lists+1);
+  assert.ok(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth));
+  console.log("PASS bike block / locked input, same key, refresh list and retry detail / "+tenantId);
+
+  // Delay consumption of the next detail after HTTP completes, so an aborted read
+  // cannot mask an unexpected network error in the browser harness.
+  await page.evaluate(()=>{
+    const original=window.fetch;
+    window.fetch=async (...args)=>{
+      const response=await original(...args);
+      if (args[0]==="/internal/admin/run" && JSON.parse(args[1].body).command==="bikeDetail") {
+        window.fetch=original;
+        const body=await response.arrayBuffer();
+        await new Promise(resolve=>{window.releaseFirstBike=resolve;});
+        return new Response(body,{status:response.status,headers:response.headers});
+      }
+      return response;
+    };
+  });
+  await button(dialog,"사고 단말 차단").click();
+  await dialog.getByLabel("차단 대상").selectOption(previousId);
+  await dialog.getByLabel("사고 구분").selectOption("STOLEN");
+  await dialog.getByRole("checkbox").check();
+  await button(dialog,"영구 차단").click();
+  await dialog.getByText(/대상은 TEST-D0/).waitFor();
+  await page.waitForFunction(()=>typeof window.releaseFirstBike==="function");
+  await button(dialog,"닫기").click();
+  await button(page,current.other).click();
+  await dialog.getByRole("heading",{name:current.other+" 상세"}).waitFor();
+  await page.evaluate(()=>window.releaseFirstBike());
+  await page.waitForLoadState("networkidle");
+  assert.equal(await dialog.getByRole("heading",{name:current.other+" 상세"}).count(),1);
+  assert.doesNotMatch(await dialog.innerText(),/TEST-D0|사고 단말을 차단했습니다/);
+  assert.equal(current.blocks.length,3);
+  await button(dialog,"닫기").click();
+  await button(page,bikeNo).click();
+  await dialog.getByText("미연결",{exact:true}).waitFor();
+  assert.equal(await button(dialog,"사고 단말 차단").count(),0);
+  await button(dialog,"닫기").click();
+  console.log("PASS bike block / distinct held device key, late response isolated / "+tenantId);
 }
 
 async function simulatorView(page) {
@@ -185,7 +278,8 @@ async function checkAssets({browser,origin,watchPage,errors,workspaceLogin}) {
   ]) {
     const context=await browser.newContext({baseURL:origin,viewport:{width,height:900}});
     try {
-      const page=await watchPage(context,errors);
+      const page=await watchPage(context,errors,(path,status)=>path==="/internal/admin/run" &&
+        current?.tenantId==="007" && ((current.blocks.length===1 && status===504) || (current.blocks.length===2 && status===503)));
       page.setDefaultTimeout(7500);
       await page.goto("/login");
       const profile=await workspaceLogin(page,origin,user,role,home,title);

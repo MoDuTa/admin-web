@@ -1,4 +1,4 @@
-import { central, local, object, validTenant } from "./access";
+import { central, local, object, validTenant, type Profile } from "./access";
 import { uuid7, type Command, type Params } from "./commands";
 
 const own = { roles: local, region: "own" } as const;
@@ -76,6 +76,31 @@ export function deviceFields(binding: string | null, fields: Record<string, stri
 
 const timestamp = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value));
 const optionalTime = (value: unknown) => value === null || timestamp(value);
+
+export type BikeAttempt = { fingerprint: string; key: string; block?: Record<string, unknown> };
+
+// One outstanding block per dialog. A different operation cannot evict its recovery key.
+export function bikeAttempt(previous: BikeAttempt | undefined, profile: Profile, command: string,
+                            body: Record<string, unknown>, params: Params["params"], newKey: () => string): BikeAttempt {
+  const fingerprint = JSON.stringify([profile.context, profile.tenantId, command, params, body]);
+  if (previous?.fingerprint === fingerprint) return previous;
+  if (previous?.block) throw new Error("먼저 기존 단말 차단 결과를 확인해 주세요.");
+  return { fingerprint, key: newKey(), block: command === "bikeBlock" ? body : undefined };
+}
+
+export function validBlockReceipt(data: Record<string, unknown>, body: Record<string, unknown>) {
+  return data.bindingId === body.bindingId && data.incidentKind === body.incidentKind && timestamp(data.incidentAt);
+}
+
+export function blockRejected(status: number, code: string) {
+  return (status === 400 && code === "BIK_INVALID_REQUEST") || (status === 403 && code === "BIK_ACCESS_DENIED") ||
+    (status === 404 && code === "BIK_NOT_FOUND") ||
+    (status === 409 && (code === "BIK_BINDING_CONFLICT" || code === "BIK_KEY_CONFLICT"));
+}
+
+export function blockReflected(detail: BikeDetail, bindingId: string) {
+  return detail.currentBindingId !== bindingId && !detail.blockableBindings.some(b => b.bindingId === bindingId);
+}
 
 export function bikeRow(row: unknown, tenant: string, centralView: boolean): row is Bike {
   if (!object(row) || !validTenant(tenant) || typeof row.bikeNo !== "string" || !bikeNumber.test(row.bikeNo) ||
