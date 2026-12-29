@@ -1,3 +1,4 @@
+import { regionMessage } from "./region";
 import { object, validTenant } from "./access";
 
 export const GATEWAY_TIMEOUT_MS = 15_000;
@@ -17,7 +18,10 @@ const messages: Record<string, string> = {
   GWY_SESSION_CHECK_UNAVAILABLE: "로그인 상태를 확인할 수 없습니다. 잠시 후 다시 확인해 주세요.",
   GWY_LIMIT_UNAVAILABLE: "로그인 요청 한도를 확인할 수 없습니다. 운영 담당자에게 문의해 주세요.",
   GWY_READY_CHECK_PENDING: "지자체 준비 확인을 기다리고 있습니다.",
-  GWY_TENANT_MISMATCH: "소속 지자체만 조회할 수 있습니다.",
+  GWY_TENANT_MISMATCH: "요청한 지자체와 업무 대상이 일치하지 않습니다.",
+  GWY_ROUTE_NOT_FOUND: "요청한 업무 경로를 찾을 수 없습니다. 운영 담당자에게 문의해 주세요.",
+  GWY_UPSTREAM_UNAVAILABLE: "일시적으로 업무 서비스에 연결할 수 없습니다. 잠시 후 다시 확인해 주세요.",
+  GWY_UPSTREAM_TIMEOUT: "업무 서비스 응답이 지연되고 있습니다. 다시 제출하기 전에 처리 결과를 확인해 주세요.",
   ADMIN_SESSION_CONFIG: "공유 세션 저장소의 연결 설정을 확인해 주세요.",
   ADMIN_SESSION_STORE: "세션 저장소 연결을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.",
   ADMIN_CONFIG: "Gateway 연결 설정을 확인해 주세요.",
@@ -142,7 +146,8 @@ export async function gateway(spec: RequestSpec, token?: string, timeoutMs = GAT
         ? err.message.slice(0, 240) : undefined;
       const id = typeof err.requestId === "string" && /^[\w-]{1,80}$/.test(err.requestId) ? err.requestId : undefined;
       const retry = Number(response.headers.get("Retry-After"));
-      throw new ApiError(response.status, code, detail, id, Number.isSafeInteger(retry) && retry > 0 ? retry : undefined);
+      const regional = regionMessage(response.status, code, !!tenantId && path.startsWith("/central/"));
+      throw new ApiError(response.status, code, regional ?? detail, id, Number.isSafeInteger(retry) && retry > 0 ? retry : undefined);
     }
     if (!object(result) || !Object.hasOwn(result, "data") || result.code) malformed();
     return { ...result, data: result.data, httpStatus: response.status };

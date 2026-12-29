@@ -1,4 +1,5 @@
 import { home, recoverySeconds, type Profile } from "./access";
+import type { RegionalRequests } from "./region";
 import type { Params } from "./commands";
 import type { Payload } from "./gateway";
 
@@ -65,12 +66,17 @@ async function post<T>(action: string, input: object, signal?: AbortSignal): Pro
   return result as T;
 }
 
-export function call<T = unknown>(profile: Profile, command: string, args: Params = {}, signal?: AbortSignal) {
-  return submit<Payload & { data: T; httpStatus: number }>("run", { ...args, command, context: profile.context }, signal)
-    .then(result => {
-      window.dispatchEvent(new CustomEvent("moduta-verified", { detail: profile.context }));
-      return result;
-    });
+type BusinessProfile = Profile & { region?: RegionalRequests };
+
+export async function call<T = unknown>(profile: BusinessProfile, command: string, args: Params = {}, signal?: AbortSignal) {
+  const { context, region } = profile;
+  const send = (active?: AbortSignal) =>
+    submit<Payload & { data: T; httpStatus: number }>("run", { ...args, command, context }, active);
+  if (region && region.tenantId !== (args.tenantId ?? profile.tenantId))
+    throw new RequestError("조회 중인 지자체와 업무 대상이 다릅니다.", "GWY_TENANT_MISMATCH", 403);
+  const result = await (region ? region.run(args.body !== undefined, signal, send) : send(signal));
+  window.dispatchEvent(new CustomEvent("moduta-verified", { detail: context }));
+  return result;
 }
 
 export function requestId() {
