@@ -263,3 +263,43 @@ test("결과 확인 200에서 대상 일치와 미접수 여부를 확인하고 
   assert.throws(() => staffReceiptResult(200,{...empty,accountId:id}));
   assert.throws(() => staffReceiptResult(200,{...done,loginId:{}}));
 });
+
+const { staffRecoveryTarget } = require("../../src/lib/admin/accounts.ts");
+const pending = { group:"adminStaff", action:"Replace", targetId:id, requestId:key };
+const details = { ...member, name:"원래대상", loginId:"target.staff", issuedAt:"2026-12-15", isChangeRequired:false };
+
+test("복구하는 교체·재발급은 같은 번호의 관리 가능한 계정만 원래 대상으로 인정", () => {
+  for (const action of ["Replace", "Reissue"]) {
+    const recovery = {...pending,action};
+    assert.ok(staffRecoveryTarget(local,recovery,details));
+    for (const data of [null,undefined,{...details,accountId:key},{...details,tenantId:"006"},
+      {...details,tenantId:null},{...details,status:"STOPPED"},{...details,roleCode:"TENANT_MASTER"}])
+      assert.equal(staffRecoveryTarget(local,recovery,data),false);
+    for (const profile of [central,root,actor("TENANT_GENERAL"),{...local,sessionType:"READY_CHECK_PENDING"}])
+      assert.equal(staffRecoveryTarget(profile,recovery,details),false);
+  }
+});
+
+test("복구하는 기사는 driverId를 대조하고 신규 발급·중앙 대표는 임의 상세에 연결하지 않음", () => {
+  const recovery = {...pending,group:"driver",action:"Reissue"};
+  const driver = { driverId:id, phone:"01000000000", name:"배송기사", loginId:"test.driver",
+    status:"ACTIVE", issuedAt:"2026-12-15", isChangeRequired:false };
+  assert.ok(staffRecoveryTarget(local,recovery,driver));
+  assert.equal(staffRecoveryTarget(local,recovery,{...driver,driverId:key}),false);
+  assert.equal(staffRecoveryTarget(local,recovery,details),false);
+  assert.equal(staffRecoveryTarget(local,{...recovery,action:"Replace"},driver),false);
+  assert.equal(staffRecoveryTarget(local,{...pending,action:"Issue",targetId:undefined},details),false);
+  assert.equal(staffRecoveryTarget(root,{...pending,group:"master",targetId:undefined},details),false);
+});
+
+test("중앙 및 플랫폼 요청 복구 시 소속과 역할별 허용 동작을 재검증", () => {
+  const action = "Reissue";
+  const centralRequest = {...pending,action,group:"centralStaff"};
+  const billing = {...details,roleCode:"BILLING_OPERATOR",tenantId:null};
+  const operator = {...billing,roleCode:"ACCOUNT_OPERATOR"};
+  assert.ok(staffRecoveryTarget(central,centralRequest,billing));
+  assert.ok(staffRecoveryTarget(central,centralRequest,{...details,roleCode:"TENANT_MASTER"}));
+  assert.ok(staffRecoveryTarget(root,{...pending,group:"opsStaff",action},operator));
+  assert.equal(staffRecoveryTarget(central,{...centralRequest,action:"Replace"},billing),false);
+  assert.equal(staffRecoveryTarget(root,{...pending,group:"opsStaff"},operator),false);
+});

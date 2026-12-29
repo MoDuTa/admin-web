@@ -158,6 +158,26 @@ export type StaffPending = {
   group: StaffGroup; action: "Issue" | "Reissue" | "Replace"; requestId: string; targetId?: string;
 };
 
+export function staffRecoveryTarget(profile: Profile, pending: StaffPending, row: unknown): row is Staff {
+  const { group, action, targetId } = pending;
+  if (action === "Issue" || !targetId || !visibleStaff(profile, group, row, true) ||
+      (group === "driver" ? row.driverId : row.accountId) !== targetId) return false;
+  const allowed = staffActions(profile, row);
+  return action === "Replace" ? allowed.replace : action === "Reissue" && allowed.reissue;
+}
+
+// Issuance has no target ID yet. Conservatively serialize it per resource;
+// replacement and password reset on the same account are never independent.
+export function sameStaffTarget(a: StaffPending, group: StaffGroup, targetId?: string) {
+  return a.group === group && a.targetId === targetId;
+}
+
+export type StaffHistory = {
+  pending: StaffPending | null;
+  others?: StaffPending[];
+  absent?: string[];
+};
+
 export function staffReceipt({ group, action, requestId, targetId }: StaffPending): Receipt {
   const operation = action === "Issue" ? group === "driver" ? "ISSUE_DRIVER" : "ISSUE_ADMIN" : action.toUpperCase();
   return {

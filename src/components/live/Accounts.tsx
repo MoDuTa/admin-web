@@ -7,8 +7,8 @@ import { roles, type Profile } from "@/lib/admin/access";
 import { call, requestId, RequestError, submit } from "@/lib/admin/client";
 import { uuid7 } from "@/lib/admin/commands";
 import {
-  accountCommands, staffActions, staffReceipt, staffReceiptResult, staffRequest, validCredentialResult, visibleStaff,
-  type Staff, type StaffAction, type StaffGroup, type StaffPending,
+  accountCommands, sameStaffTarget, staffActions, staffReceipt, staffReceiptResult, staffRecoveryTarget, staffRequest, validCredentialResult, visibleStaff,
+  type StaffHistory, type Staff, type StaffAction, type StaffGroup, type StaffPending,
 } from "@/lib/admin/accounts";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
@@ -37,13 +37,23 @@ function StaffForm({ profile, edit, onClose, refresh }: {
   const { pending, run, error } = useMutation();
   const [submission, setSubmission] = useState<Submission>();
   const [canResend, setCanResend] = useState(false);
+  const [confirmEnd, setConfirmEnd] = useState(false);
+  const [ended, setEnded] = useState(false);
   const [result, setResult] = useState<Result>();
   const [blocked, setBlocked] = useState(false);
   const [notice, setNotice] = useState("");
 
   const targetId = target?.driverId ?? target?.accountId ?? recovery?.targetId;
   const receipt = submission?.check ?? (recovery && staffReceipt(recovery));
-  const reenter = recovery && !submission && canResend;
+  // ACC-52 targets the single central master without an account ID.
+  const needsDetail = !!recovery && !issue && group !== "master";
+  const lookupId = needsDetail ? recovery.targetId : undefined;
+  const detail = useRead<Staff>(profile, group + "Detail", {
+    params: { [driver ? "driverId" : "accountId"]: lookupId ?? "" },
+  }, false, !!lookupId && uuid7.test(lookupId) && !result && !ended);
+  const restored = needsDetail && staffRecoveryTarget(profile, recovery, detail.data) ? detail.data : undefined;
+  const canRetryTarget = !needsDetail || !!restored;
+  const reenter = recovery && !submission && canResend && canRetryTarget;
   const list = group === "master" ? "opsStaff" : group;
 
   async function complete(data: Result, confirm?: string) {
@@ -85,7 +95,7 @@ function StaffForm({ profile, edit, onClose, refresh }: {
         setCanResend(true);
       } else if (e instanceof RequestError && e.code === "ADMIN_STAFF_PENDING") {
         setBlocked(true);
-      } else if (uncertain(e)) {
+      } else if (uncertain(e) || (receipt && e instanceof RequestError && e.code === "ACC_REISSUE_IN_PROGRESS")) {
         setNotice("처리 결과를 확인하지 못했습니다. 새 요청을 보내기 전에 결과를 다시 확인해 주세요.");
         if (check) setSubmission(request);
         else setBlocked(true);
@@ -112,24 +122,58 @@ function StaffForm({ profile, edit, onClose, refresh }: {
     } else setNotice("처리 중입니다. 잠시 후 다시 확인해 주세요.");
   }
 
+  async function endRecovery() {
+    if (!receipt || !canResend || !confirmEnd) return;
+    setNotice("");
+    try {
+      await submit("staff-recovery", { context: profile.context, group: list, end: receipt.args.params?.requestId });
+      setEnded(true);
+      setSubmission(undefined);
+    } catch (error) {
+      if (!(error instanceof RequestError && error.code === "ADMIN_STAFF_WAIT")) setCanResend(false);
+      throw error;
+    } finally {
+      setConfirmEnd(false);
+    }
+  }
+
   const title = (group === "master" ? "중앙 대표 " : "") + actions[action];
   return <Dialog title={title} pending={pending} onClose={() => {
-    if (receipt || blocked || result) refresh();
+    if (receipt || blocked || result || ended) refresh();
     onClose();
   }}>
-    {result ? <>
+    {confirmEnd && <div className="grid gap-3">
+        <p>미접수 상태를 다시 확인하고 이 요청을 복구 목록에서 지울까요?</p>
+        <p className="break-all">요청 번호 {receipt?.args.params?.requestId}</p>
+        <p>종료하면 같은 번호로 다시 제출할 수 없습니다. 서버 요청을 취소하는 기능이 아니므로 새 작업 전 계정 상태를 확인해 주세요.</p>
+        <div className="toolbar">
+          <button disabled={pending} onClick={() => setConfirmEnd(false)}>계속 보관</button>
+          <button disabled={pending} onClick={() => run(endRecovery)}>다시 조회하고 종료</button>
+        </div>
+    </div>}
+    {ended ? <p role="status">미접수를 다시 확인해 관리자 웹에서 복구를 종료했습니다. 서버 요청을 취소한 것은 아닙니다.</p> :
+      result ? <>
       {notice && <p role="alert">{notice}</p>}
       <p role="status">{result.result === "ALREADY_ISSUED" ? "이미 발급된 계정입니다." : title + " 처리가 완료됐습니다."}</p>
       {result.isPasswordWithheld ? <p role="alert">임시 비밀번호를 제공할 수 없습니다. 최신 변경 내역을 확인한 뒤 필요한 경우에만 재발급해 주세요.</p> :
         (issue || replace || action === "Reissue") && result.loginId &&
           <Credential data={result.result === "ALREADY_ISSUED" ? { loginId: result.loginId } : result} />}
-    </> : <>
+    </> : <div className={confirmEnd ? "hidden" : "contents"}>
       {target && <Facts items={{ "처리 대상": target.name, "로그인 ID": target.loginId }} />}
+      {needsDetail && (restored ?
+        <Facts items={{ "처리 대상": restored.name, "로그인 ID": restored.loginId }} /> :
+        <>
+          {detail.feedback ?? <div className="toolbar">
+            <p role="alert">요청 대상과 일치하는 계정을 확인할 수 없습니다.</p>
+            <button onClick={detail.refresh}>다시 시도</button>
+          </div>}
+          <p className="muted">계정이 삭제되었거나 권한이 바뀐 경우에는 결과만 확인할 수 있습니다.</p>
+        </>)}
       {(!receipt || submission || reenter) && <form onSubmit={e => {
         e.preventDefault();
-        if (blocked || (receipt && !reenter)) return;
+        if (blocked || confirmEnd || (receipt && !reenter)) return;
         const fields = values(e.currentTarget);
-        const original = target ?? (targetId ? driver ? { driverId: targetId } : { accountId: targetId } : undefined);
+        const original = target ?? restored;
         void run(() => save(staffRequest(group, action, original, fields, recovery?.requestId ?? requestId())));
       }}>
         <fieldset disabled={pending || (!!receipt && !reenter) || blocked} className="grid gap-4">
@@ -151,12 +195,16 @@ function StaffForm({ profile, edit, onClose, refresh }: {
         </fieldset>
       </form>}
       {error && <p role="alert">{error}</p>}
-      {notice && <p role="status">{notice}</p>}
+      {notice && (!canResend || canRetryTarget) && <p role="status">{notice}</p>}
       {blocked && <p>창을 닫고 최신 계정 정보와 미확인 요청을 확인해 주세요.</p>}
       {receipt && !blocked && <div className="toolbar"><span className="muted break-all">요청 번호 {receipt.args.params?.requestId}</span>
-        {canResend && submission ? <button disabled={pending} onClick={() => run(() => save(submission))}>같은 요청으로 다시 제출</button>
-          : <button disabled={pending} onClick={() => run(checkResult)}>처리 결과 확인</button>}</div>}
-    </>}
+        {canResend && submission && canRetryTarget &&
+          <button disabled={pending} onClick={() => run(() => save(submission))}>같은 요청으로 다시 제출</button>}
+        <button disabled={pending} onClick={() => run(checkResult)}>처리 결과 확인</button>
+        {canResend && <button disabled={pending} onClick={() => setConfirmEnd(true)}>미접수 요청 종료</button>}
+      </div>}
+      {canResend && !blocked && <p className="muted">다른 계정 업무는 이 창을 닫고 진행할 수 있습니다. 마지막 제출 60초 후부터 미접수를 다시 확인해 복구를 종료할 수 있습니다.</p>}
+    </div>}
   </Dialog>;
 }
 
@@ -228,13 +276,13 @@ function StaffList({ profile, group }: { profile: Profile; group: StaffGroup }) 
   }
   const driver = group === "driver";
   const canIssue = accountCommands[group + "Issue"].roles.includes(profile.roleCode);
-  const [history, setHistory] = useState<{ revision: number; pending?: StaffPending | null; error?: string }>();
+  const [history, setHistory] = useState<{ revision: number; data?: StaffHistory; error?: string }>();
   useEffect(() => {
     if (!canIssue || edit) return;
     const controller = new AbortController();
-    submit<{ pending: StaffPending | null }>("staff-recovery", { group, context: profile.context }, controller.signal)
-      .then(({ pending }) => {
-        if (!controller.signal.aborted) setHistory({ revision, pending });
+    submit<StaffHistory>("staff-recovery", { group, context: profile.context }, controller.signal)
+      .then(data => {
+        if (!controller.signal.aborted) setHistory({ revision, data });
       })
       .catch(e => {
         if (!controller.signal.aborted) setHistory({ revision, error: e.message });
@@ -242,24 +290,28 @@ function StaffList({ profile, group }: { profile: Profile; group: StaffGroup }) 
     return () => controller.abort();
   }, [profile.context, group, canIssue, revision, edit]);
   const prior = history?.revision === revision ? history : undefined;
-  const recovery = prior?.pending;
-  const locked = canIssue && recovery !== null;
+  const records = prior?.data;
+  const recoveries = records?.pending ? [records.pending, ...records.others ?? []] : [];
+  const locked = (resource: StaffGroup, targetId?: string) => canIssue && (!records ||
+    recoveries.some(row => !records.absent?.includes(row.requestId) || sameStaffTarget(row, resource, targetId)));
   const heading = group === "opsStaff" ? "계정 운영 담당자" : driver ? "기사" : "담당자";
   return <section className="panel">
     <div className="toolbar"><h2 className="mr-auto">{heading} 목록</h2>
       {group === "opsStaff" && <>
-        <button disabled={locked} onClick={() => setEdit({ group: "master", action: "Issue" })}>중앙 대표 계정 발급</button>
-        <button disabled={locked} onClick={() => setEdit({ group: "master", action: "Reissue" })}>중앙 대표 비밀번호 재발급</button>
-        <button disabled={locked} onClick={() => setEdit({ group: "master", action: "Replace" })}>중앙 대표 교체</button>
+        <button disabled={locked("master")} onClick={() => setEdit({ group: "master", action: "Issue" })}>중앙 대표 계정 발급</button>
+        <button disabled={locked("master")} onClick={() => setEdit({ group: "master", action: "Reissue" })}>중앙 대표 비밀번호 재발급</button>
+        <button disabled={locked("master")} onClick={() => setEdit({ group: "master", action: "Replace" })}>중앙 대표 교체</button>
       </>}
-      {canIssue && <button className="primary" disabled={locked} onClick={() => setEdit({ group, action: "Issue" })}>{heading} 계정 발급</button>}
+      {canIssue && <button className="primary" disabled={locked(group)} onClick={() => setEdit({ group, action: "Issue" })}>{heading} 계정 발급</button>}
     </div>
     {prior?.error && <div className="toolbar"><p role="alert">{prior.error}</p>
       <button onClick={refresh}>요청 내역 다시 확인</button></div>}
-    {recovery && <div className="toolbar">
-      <p role="status">{recovery.group === "driver" ? "배송기사" : recovery.group === "master" ? "중앙 대표" : "관리자"} {actions[recovery.action]} 결과를 확인해 주세요.</p>
+    {recoveries.map(recovery => <div className="toolbar" key={recovery.requestId}>
+      <p role="status">{recovery.group === "driver" ? "배송기사" : recovery.group === "master" ? "중앙 대표" : "관리자"} {actions[recovery.action]}
+        {records?.absent?.includes(recovery.requestId) ? " · 미접수 확인" : " 결과를 확인해 주세요."}</p>
+      {recoveries.length > 1 && <span className="muted break-all">{recovery.requestId}</span>}
       <button onClick={() => setEdit({ group: recovery.group, action: recovery.action, recovery })}>미확인 요청 확인</button>
-    </div>}
+    </div>)}
     <p className="muted">{driver ? "배송기사의 연락처와 계정 상태를 확인합니다." : "담당자 권한과 계정 상태를 확인합니다."}</p>
     {!canIssue && <p className="muted">지자체 대표 관리자 계정만 조회할 수 있습니다.</p>}
     <form onReset={() => search({})} onSubmit={e => {
@@ -282,7 +334,7 @@ function StaffList({ profile, group }: { profile: Profile; group: StaffGroup }) 
     </form>
     <StaffResults key={revision} {...{ profile, group, filters, pages, setPages, select }} />
     {edit ? <StaffForm profile={profile} edit={edit} onClose={() => setEdit(undefined)} refresh={refresh} /> :
-      selected && <StaffDetail profile={profile} locked={locked} group={group} {...selected} close={() => select(undefined)} edit={setEdit} />}
+      selected && <StaffDetail profile={profile} locked={locked(group, selected.id)} group={group} {...selected} close={() => select(undefined)} edit={setEdit} />}
   </section>;
 }
 
