@@ -7,6 +7,11 @@ const assert = require("node:assert/strict");
 const { chromium } = require("playwright-core");
 const { currentPath, isSession, redisProxy, sessionGateway, checkSessions } = require("./session-browser.cjs");
 const { handleBusiness, checkBusiness } = require("./business-browser.cjs");
+const { handleField, checkField } = require("./field-browser.cjs");
+const { handleStations, checkStations } = require("./stations-browser.cjs");
+const { handleReports, checkReports } = require("./reports-browser.cjs");
+const { handleAssets, checkAssets } = require("./assets-browser.cjs");
+const { handleRegion, checkRegion } = require("./region-browser.cjs");
 const mock = sessionGateway();
 const host = "127.0.0.1";
 const calls = [];
@@ -81,7 +86,10 @@ const gateway = http.createServer(async (req, res) => {
   for await (const chunk of req) raw += chunk;
   const body = raw && JSON.parse(raw);
   const actor = mock.actor(req);
-  if (actor && await handleBusiness({ req, url:new URL(req.url, "http://" + host), body, send, actor })) return;
+  const args = { req, url:new URL(req.url, "http://" + host), body, send, actor };
+  if (handleRegion(args) || await handleField(args)) return;
+  if (actor && (await handleStations(args) || await handleReports(args) ||
+      await handleAssets(args) || await handleBusiness(args))) return;
   calls.push([req.method,req.url]);
   function send(json,status=200) {
     res.writeHead(status, {"content-type":"application/json","cache-control":"no-store"});
@@ -322,8 +330,14 @@ async function watchPage(context, errors, expectedFault = () => false) {
   return page;
 }
 
-function heading(page, name) {
-  return page.getByRole("heading", {name, exact:true, level:1}).waitFor();
+async function heading(page, name) {
+  await page.getByRole("heading", {name, exact:true, level:1}).waitFor();
+  // Wait for both client requests before switching the session or injecting a fault.
+  if (name === "현장 운영") {
+    await page.getByText("사용 중인 센터", {exact:true}).waitFor();
+    await page.getByText("등록된 출발 시간이 없습니다.", {exact:true}).waitFor();
+  }
+  if (name === "대여소 관리") await page.getByText("조건에 맞는 대여소가 없습니다.", {exact:true}).waitFor();
 }
 
 async function signedOut(page) {
@@ -524,8 +538,9 @@ async function run() {
     assert.ok(!calls.some(([,path])=>path==="/api/me/account/password"));
     await page.locator("#confirm-password").fill("Another!123");
     await changeAndWait(page, origin, click, wait);
+    await heading(page, "현장 운영");
     await page.reload();
-    await page.getByRole("heading",{name:"현장 운영"}).waitFor();
+    await heading(page, "현장 운영");
     await shot("local");
     assert.ok((await page.context().cookies()).some(c=>isSession(c) && c.httpOnly && c.sameSite==="Strict"));
     assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
@@ -533,6 +548,7 @@ async function run() {
     await page.getByRole("navigation").getByRole("link", {name:"기사 계정"}).waitFor();
     await page.goto("/national/accounts");
     await wait("/seoul");
+    await heading(page, "현장 운영");
     await click("로그아웃");
     await wait("/login");
     await signedOut(page);
@@ -553,7 +569,13 @@ async function run() {
       "PUT /api/me/account/password", "GET " + tenantDetail, "GET " + currentPath,
     ]);
     await checkSessions({ browser, origin, peer, proxy, mock, internal, rendezvous, watchPage, errors, heading, signedOut });
-    await checkBusiness({ browser, origin, peer, errors, watchPage, heading, workspaceLogin });
+    const checks = { browser, origin, peer, errors, watchPage, heading, workspaceLogin };
+    await checkBusiness(checks);
+    await checkAssets(checks);
+    await checkStations(checks);
+    await checkField(checks);
+    await checkReports(checks);
+    await checkRegion(checks);
     assert.ok(calls.every(([method,path]) => allowed.has(method + " " + path)));
     assert.equal(refresh, 1);
     assert.deepEqual(errors, []);

@@ -1,0 +1,212 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
+// Local Gateway fixtures only. No Rental internal route is exposed.
+const assert = require("node:assert/strict");
+const stamp = "2026-12-21T13:00:00+09:00";
+const uuid = n => "0193d4e7-1da0-7fa4-a501-" + String(n).padStart(12, "0");
+const button = (scope, name) => scope.getByRole("button", {name,exact:true});
+const work = new Map();
+
+function scenario(tenant) {
+  const row = { reportId:uuid(1), version:1, status:"RECEIVED", reportType:"USAGE_RETURN",
+    subType:"RETURN_ISSUE", finalDecision:null, receivedAt:stamp, bikeNo:tenant+"-000123",
+    elapsedMinutes:15, isLongPending:false, hasReply:false, content:"반납 확인 요청입니다.",
+    rentalId:tenant+"-"+uuid(10), rentRequestId:null, unlockTarget:null, lockedStationId:null,
+    isTheftHold:false, publicReply:null, repliedAt:null, decisions:[], closure:null };
+  return { rows:[
+    row,
+    {...row,reportId:uuid(2),subType:"UNLOCK_FAIL",unlockTarget:"TEMP_LOCK",rentalId:tenant+"-"+uuid(11)},
+    {...row,reportId:uuid(3),reportType:"BREAKDOWN",subType:"OTHER",rentalId:null,content:"기타 고장입니다."},
+  ], reads:new Map(), decisions:0, replies:0, filtered:false };
+}
+
+function handleReports({req,url,body,send,actor}) {
+  const match = /^\/api\/(admin|central)\/report\/(.*)$/.exec(url.pathname);
+  if (!match) return false;
+  const [,scope,path] = match;
+  const tenant = req.headers["x-tenant-id"];
+  const central = scope === "central";
+  assert.ok(actor && !actor.ended);
+  assert.equal(req.headers.cookie, undefined);
+  assert.equal(req.headers["idempotency-key"], undefined);
+  assert.equal(tenant, central ? "007" : actor.data.tenantId);
+  if (path === "unprocessed-summary") {
+    assert.ok(central && ["CENTRAL_GENERAL","CENTRAL_MASTER"].includes(actor.data.roleCode));
+    send({data:{tenantId:tenant,receivedCount:3,inProgressCount:1,longPendingCount:1,countedAt:stamp}});
+    return true;
+  }
+  if (central) assert.equal(actor.data.roleCode,"CENTRAL_MASTER");
+  else assert.ok(["TENANT_MASTER","TENANT_GENERAL"].includes(actor.data.roleCode));
+  if (!work.has(actor.name)) work.set(actor.name,scenario(tenant));
+  const state = work.get(actor.name);
+  const [,reportId,action] = path.split("/");
+  if (path === "reports") {
+    assert.equal(req.method,"GET");
+    const bike = url.searchParams.get("bikeNo");
+    if (bike) {
+      assert.equal(bike,tenant+"-000123");
+      state.filtered = true;
+    }
+    assert.equal(url.searchParams.has("relatedId"),false);
+    const rows = state.rows.filter(row => ["bikeNo","status","reportType"].every(k =>
+      !url.searchParams.has(k) || row[k] === url.searchParams.get(k)));
+    send({data:rows,page:{size:10,nextCursor:null}});
+    return true;
+  }
+  const report = state.rows.find(r => r.reportId === reportId);
+  assert.ok(report);
+  if (req.method === "GET") {
+    state.reads.set(reportId,(state.reads.get(reportId) || 0)+1);
+    if (state.olderDetail?.reportId === reportId) {
+      send({data:state.olderDetail});
+      delete state.olderDetail;
+      return true;
+    }
+    send({data:report});
+    return true;
+  }
+  assert.ok(state.reads.get(reportId)>=2,"must re-read before each write");
+  state.reads.set(reportId,0);
+  assert.equal(body.version,report.version);
+  if (actor.name === "town" && action === "decisions" && report.reportType === "BREAKDOWN")
+    state.olderDetail = structuredClone(report);
+  report.version++;
+  if (action === "reply") {
+    assert.equal(req.method,"PUT");
+    assert.deepEqual(Object.keys(body).sort(),["publicReply","version"]);
+    const changeKind = report.hasReply ? "EDIT" : "NEW";
+    Object.assign(report,{hasReply:true,publicReply:body.publicReply,repliedAt:stamp});
+    send({data:{reportId,status:report.status,version:report.version,publicReply:report.publicReply,
+      replySeq:++state.replies,changeKind,repliedAt:stamp}});
+    return true;
+  }
+  assert.equal(req.method,"POST");
+  assert.equal(action,"decisions");
+  state.decisions++;
+  const decision = { decisionId:uuid(100+state.decisions),decision:body.decision,decidedAt:stamp,
+    decisionStatus:"ACCEPTED",rentalResult:null,rejectCode:null,resultDetail:null };
+  let status = 200;
+  if (report.reportType === "BREAKDOWN") {
+    assert.deepEqual(body,{version:report.version-1,decision:"RECOVERY_NEEDED"});
+    report.status = "IN_PROGRESS";
+  } else {
+    assert.equal(body.decision,"CORRECTION");
+    assert.equal(body.handlingMethod,"RETURN_CORRECTION");
+    const station = tenant+"-"+uuid(20);
+    assert.equal(body.returnStationId,station);
+    assert.ok(!("endedAt" in body) && !("feeAmount" in body));
+    if (report.unlockTarget === "TEMP_LOCK") {
+      assert.equal(body.siteCheckedAt,"2026-12-22T14:00+09:00");
+      decision.decisionStatus = "PENDING";
+      report.status = "IN_PROGRESS";
+      status = 202;
+    } else if (!report.decisions.length) {
+      Object.assign(decision,{decisionStatus:"REJECTED",rentalResult:"REJECTED",rejectCode:"STATION_NOT_FOUND"});
+    } else {
+      report.status = "CLOSED";
+      Object.assign(decision,{rentalResult:"FIXED",resultDetail:{
+        rental:{rentalId:report.rentalId,endedAt:stamp,status:"ENDED",returnStationId:station},
+        fee:{feeAmount:1200,feeRevision:2},
+      }});
+    }
+  }
+  if (decision.decisionStatus === "ACCEPTED") report.finalDecision = body.decision;
+  report.decisions = [decision,...report.decisions];
+  send({data:{reportId,status:report.status,version:report.version,finalDecision:report.finalDecision,...decision}},status);
+  return true;
+}
+
+async function checkReports({browser,origin,errors,watchPage,workspaceLogin}) {
+  for (const [name,role,width] of [["town","TENANT_MASTER",1440],["other","TENANT_GENERAL",390],
+    ["master","CENTRAL_MASTER",1440],["central","CENTRAL_GENERAL",390]]) {
+    const context = await browser.newContext({baseURL:origin,viewport:{width,height:860}});
+    const central = role.startsWith("CENTRAL");
+    const tenant = name === "other" ? "008" : "007";
+    const state = scenario(tenant);
+    work.set(name,state);
+    try {
+      const page = await watchPage(context,errors);
+      page.on("dialog",dialog => dialog.accept());
+      await page.goto("/login");
+      await workspaceLogin(page,origin,name,role,central ? "/national" : "/seoul",central ? "전국 운영 현황" : "현장 운영");
+      if (central) {
+        await page.goto("/national/reports");
+        await page.getByLabel("지자체 번호").fill(tenant);
+        await button(page,"현황 조회").click();
+        await page.getByText("지자체 007 미처리 현황").waitFor();
+        const list = button(page,"운영 종료 지자체 신고 조회");
+        if (name === "central") {
+          assert.equal(await list.count(),0);
+          assert.equal(await page.locator(".live table").count(),0);
+          console.log("PASS reports / central general summary only / 390px");
+          continue;
+        }
+        await list.click();
+      } else {
+        await page.goto("/seoul/reports?bikeNo="+tenant+"-000123&relatedId="+uuid(999));
+      }
+      const dialog = page.getByRole("dialog");
+      const decision = dialog.locator('select[name="decision"]');
+      const submit = async () => {
+        await button(dialog,"처리 결정 제출").click();
+        await dialog.getByRole("button",{name:"상세 새로고침"}).waitFor();
+      };
+      const correction = async () => {
+        await decision.selectOption("CORRECTION");
+        await dialog.locator('select[name="handlingMethod"]').selectOption("RETURN_CORRECTION");
+        await dialog.getByLabel("반납 대여소 번호").fill(tenant+"-"+uuid(20));
+      };
+      await button(page,"기타 고장").click();
+      if (!central) assert.ok(state.filtered);
+      await dialog.getByText("기타 고장입니다.").waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      for (const reply of ["답변을 드립니다.","수정된 공개 답변입니다."]) {
+        await dialog.locator('textarea[name="publicReply"]').fill(reply);
+        await button(dialog,"공개 답변 저장").click();
+        await dialog.locator("p").filter({hasText:reply}).waitFor();
+        await dialog.getByText("공개 답변을 저장했습니다.").waitFor();
+      }
+      assert.equal(state.replies,2);
+      await decision.selectOption("RECOVERY_NEEDED");
+      if (name === "town") {
+        await button(dialog,"처리 결정 제출").click();
+        await dialog.getByText("조회 결과를 확인할 수 없습니다. 다시 조회해 주세요.").waitFor();
+        assert.equal(await decision.count(),0);
+        await button(dialog,"다시 시도").click();
+      } else await submit();
+      await dialog.getByText("회수 필요로 전환했습니다.").waitFor();
+      await dialog.getByText("기타 고장 · 처리 중").waitFor();
+      assert.equal(state.decisions,1);
+      await button(dialog,"닫기").click();
+      await button(page,"반납 확인 실패").click();
+      await correction();
+      await submit();
+      await dialog.getByText(/처리가 거절됐습니다.*STATION_NOT_FOUND/).waitFor();
+      await dialog.getByText("반납 확인 실패 · 접수").waitFor();
+      await correction();
+      await submit();
+      await dialog.getByText("보정이 완료됐습니다.").waitFor();
+      await dialog.getByText("1,200원 · 2차").waitFor();
+      assert.equal(await dialog.locator('option[value="CORRECTION"]').count(),0);
+      if (central) assert.equal(await button(dialog,"공개 답변 저장").count(),0);
+      await button(dialog,"닫기").click();
+      await button(page,"잠금 해제 실패").click();
+      await correction();
+      assert.ok(await dialog.locator('input[name="siteCheckedAt"]').evaluate(e => e.required));
+      await dialog.locator('input[name="siteCheckedAt"]').fill("2026-12-22T14:00");
+      await submit();
+      await dialog.getByText(/처리 결과 확인 중입니다/).waitFor();
+      await dialog.getByText("이용·반납 보정 · 결과 확인 중").waitFor();
+      assert.equal(await dialog.locator('option[value="CORRECTION"]').count(),0);
+      await button(dialog,"상세 새로고침").click();
+      await dialog.getByText("이용·반납 보정 · 결과 확인 중").waitFor();
+      assert.equal(state.decisions,4);
+      assert.equal(await dialog.locator('option[value="CORRECTION"]').count(),0);
+      assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth+1));
+      console.log("PASS reports / OTHER, public reply edit, recheck, correction 200 rejected and accepted, 202 pending / "+role+" / "+width+"px");
+    } finally {
+      await context.close();
+      work.delete(name);
+    }
+  }
+}
+module.exports = {handleReports,checkReports};

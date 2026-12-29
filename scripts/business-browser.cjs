@@ -302,7 +302,9 @@ async function checkStaff(page, run) {
   await run({command:"ownTenant",params:{tenantId:"008"}},403);
   await run({command:"adminStaffList",query:{name:"다른지역",size:10}},403);
   await run({command:"adminStaffList",query:{size:101}},400);
-  await run({command:"stationList"},403);
+  await run({command:"stationList",tenantId:"008"},403);
+  await run({command:"stationApprove"},403);
+  await run({command:"simulatorActions"},403);
   await run({command:"centralStaffList"},403);
   await page.goto("/seoul/drivers");
   await click(page,"test.driver");
