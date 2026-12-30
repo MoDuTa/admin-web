@@ -68,6 +68,7 @@ npm run dev
 |---|---|---|
 | 중앙·지자체·플랫폼 계정 및 배송기사 계정 | `/national/accounts`, `/seoul/accounts`, `/platform/accounts`, `/seoul/drivers` | [Account](docs/pr2-account.md) |
 | 참여 지자체 등록, 대표 발급, 운영 준비, 활성화·재개 신청 및 처리 | `/national/tenants`, `/seoul/preparation` | [Tenant](docs/pr2-tenant.md) |
+| 운영 중지·종료 예약 등록, 교체, 취소 및 적용 확인 | 지자체 상세의 **운영 예약** | [운영 예약](docs/pr5-tenant-reservations.md) |
 | 플랫폼 약관, 지자체 원문·요금·운영시간, 이용권 상품 | `/national/terms`, `/seoul/policies`, `/seoul/policies?view=products` | [Policy](docs/pr2-policy.md) |
 | 지자체·행안부 자전거 조회, 자전거 등록과 단말 관리 | `/seoul/bicycles`, `/national/bicycles` | [Bike](docs/pr3-assets.md) |
 | 대여소·비콘 점검과 네이버 도로 지도·재고 | `/seoul/stations`, `/seoul/beacons`, `/seoul/inventory` | [Station](docs/pr3-stations.md) |
@@ -75,9 +76,11 @@ npm run dev
 | 지자체 신고·반납 보정, 행안부 미처리 집계와 인계 | `/seoul/reports`, `/national/reports` | [Report](docs/pr3-reports.md) |
 | 운영진 시뮬레이터 상태와 이력 조회 | `/platform/simulator` | [Simulator](docs/pr3-assets.md) |
 
-업무 화면은 정상 로그인 후 역할에 따라 표시됩니다. `/seoul`은 기존 화면 주소이며 실제 지자체는 세션에서 결정됩니다. 로그인한 이용자의 업무 권한과 입력을 확인한 다음 등록된 101개 명령만 `POST /internal/admin/run`에서 전달합니다. 변경 요청은 실제 서버에 반영될 수 있으므로 연동 검사에는 허가된 로컬 테스트 데이터만 사용하세요.
+업무 화면은 정상 로그인 후 역할에 따라 표시됩니다. `/seoul`은 기존 화면 주소이며 실제 지자체는 세션에서 결정됩니다. 로그인한 이용자의 업무 권한과 입력을 확인한 다음 등록된 110개 명령만 `POST /internal/admin/run`에서 전달합니다. 변경 요청은 실제 서버에 반영될 수 있으므로 연동 검사에는 허가된 로컬 테스트 데이터만 사용하세요.
 
-관리자 웹 `085bc77`과 백엔드 `a4b202e`까지 대조해 [업무 API 대조표](docs/pr3-api-coverage.md)에 기존 59개와 추가 42개 명령을 정리했습니다. 메서드와 경로 조합은 99개입니다. 대여소 정보·운영 상태·긴급 중지의 세 명령이 같은 PATCH를 사용합니다.
+[기존 업무 API 대조표](docs/pr3-api-coverage.md)의 101개 명령에 [지자체 운영 예약](docs/pr5-tenant-reservations.md) 9개를 추가했습니다. 메서드와 경로 조합은 108개입니다. 대여소 정보·운영 상태·긴급 중지의 세 명령이 같은 PATCH를 사용합니다.
+
+행안부 대표는 참여 지자체에서 중지·종료를, 지자체 대표는 소속 지자체에서 중지를 예약할 수 있습니다. **운영 예약**에서 서버가 허용한 작업을 선택하세요. 행안부는 공문이 필요하고, 종료 예약은 취소할 때도 대상 번호를 직접 입력합니다. 가장 빠른 시각은 서버가 최소 대기 시간을 반영해 정합니다. 직접 지정할 때는 한국 시각을 사용하세요. 예약이 접수돼도 현재 상태는 그대로입니다. 예정 시각이 지나면 **운영 상태 새로고침**으로 실제 적용 여부를 확인하세요. 결과가 불분명하면 다시 제출하기 전에 상세와 작업 이력을 대조하세요.
 
 현장 지도는 지자체 전체 대여소를 순차 조회합니다. 이름·번호, 운영·재고 상태를 조회하면 지도와 목록, 요약 카드가 같은 결과를 표시합니다. 부분 집계 중에는 수신한 지점만 집계합니다. 묶음을 누르면 확대되고 같은 좌표는 순서대로 선택됩니다. 키보드로 마커와 묶음을 선택할 때는 Enter 또는 Space를 사용합니다. 선택한 지점의 주소·거치대 수와 재고 시각은 상세 조회로 확인합니다. 목록과 상세가 다르면 **목록 다시 조회**로 확인하세요. 대여소 관리의 전체 지도는 기존 좌표 분포도를 유지합니다.
 

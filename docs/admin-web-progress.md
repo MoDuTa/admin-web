@@ -2,6 +2,22 @@
 
 실행 환경과 로컬 검사 명령은 [README](../README.md)에 정리했다.
 
+## PR 5 지자체 운영 중지·종료 예약 · 2026-12-30
+
+[이슈 #20](https://github.com/MoDuTa/admin-web/issues/20) · [WBS 3.2.3.3.2](https://docs.google.com/spreadsheets/d/1yUGJnFqO4EH9ueCh_frofyI9596Es-UPathFRgeWup4/edit?gid=822044532#gid=822044532&range=B194:C194) 중 지자체 상세에 **운영 예약**을 추가했다. [계약과 검증 상세](pr5-tenant-reservations.md)에 관리자 웹 `62aedd3`, 백엔드 `be97355` 및 이후 `a6ed5c6`까지 확인한 내용을 기록했다. 기존 101개 명령에 API-TNT-09~11·23~28을 더해 110개 명령, 고유 HTTP 메서드·경로 108개다.
+
+행안부 대표는 중지·종료를, 지자체 대표는 소속의 중지를 예약한다. 중앙에서 등록한 예약은 지자체에서 바꿀 수 없다. 역할과 상세의 `availableActions`, 예약 번호·버전·현재 상태를 대조한다. 가장 빠른 시각은 서버에 맡기고 직접 입력 시 KST로 전송한다. 접수와 적용을 구분하고 응답 유실 시 재전송 없이 상세와 이력을 다시 확인한다.
+
+| 구분 | 통과 | 범위 |
+|---|---:|---|
+| 단위 | 390 | 기존 366건, 예약 22건, Gateway 2건 |
+| 인증·플랫폼·작업 공간·CI 정책 | 112 | 19 + 30 + 30 + 33 |
+| 자동화 합계 | **502** | Tenant·Gateway·업무·정책 재검사 79건은 단위에 포함 |
+| Chrome 단일 / 공유 Redis와 Next.js 서버 2대 | 80 / 83 | 각 구성에 신규 예약 9건 포함. 모의 Gateway, 지도 SDK 대역과 대체 화면, 관리자 7역할 |
+| 격리 Redis | 14 | 기존 세션·계정 복구 통합 검사 |
+
+`npm ci`, ESLint, TypeScript, Next.js 프로덕션 빌드, `PREPARE_ECR=false`의 linux/amd64 Docker 빌드·비루트 standalone 실행·HTTP 200·OCI 무결성 검사를 통과했다. 패키지는 변경하지 않았다. 실제 Gateway·Tenant 통합, 실제 스케줄러 적용과 운영 설정은 확인이 남았다. 실제 지자체 변경이나 인프라 작업은 수행하지 않았다.
+
 ## PR 4 현장 지도·재고 · 2026-12-30
 
 [이슈 #18](https://github.com/MoDuTa/admin-web/issues/18) · [WBS 3.2.4.4.1](https://docs.google.com/spreadsheets/d/1yUGJnFqO4EH9ueCh_frofyI9596Es-UPathFRgeWup4/edit?gid=822044532#gid=822044532&range=B213:C213) 중 현장 지도와 재고를 연결했다. [백엔드 4c748ca](https://github.com/MoDuTa/backend/tree/4c748ca0e4369158c46dc1a59739fd2be0be652c)와 대조해 기존 STN-04·05, 업무 명령 101개와 관리자 역할 7개를 유지했다. 지자체 대표·담당자만 소속 지자체의 지도를 조회한다.
