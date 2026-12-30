@@ -2,6 +2,14 @@
 
 실행 환경과 로컬 검사 명령은 [README](../README.md)에 정리했다.
 
+## PR #27 예산 저장 거절 후 재조회와 음수 잔액 · 2026-12-30
+
+[리뷰](https://github.com/MoDuTa/admin-web/pull/27#pullrequestreview-6555612448)의 두 사례를 관리자 웹 `852c996`에서 재현했다. 백엔드 `0b7cd5e`의 예산 명세·구현을 대조했고, 이후 `d5666d5`의 현장 운영 변경은 이 계약에 영향이 없다.
+
+- 409 이후 **다시 조회**한 잔액이 200,000P여도 편집 창에는 1,200,000P가 남았다. 결과 화면에서 최초 요청과 최신 금액을 분리했다. 실패하거나 대상이 다르면 최신 금액을 보여 주지 않는다. **다시 검토**에서만 기준과 한도를 갱신하고 입력값과 사유를 유지한다.
+- MIL-03~05에서 음수 미배정 잔액으로 502가 발생했다. 부호와 정밀도를 보존하고 잔액 부족을 안내한다. 입력·기대 금액 검증은 유지한다. 이관 집계 표시는 [별도 이슈 #28](https://github.com/MoDuTa/admin-web/issues/28)로 분리했다.
+- [회귀 11건 추가 후 로컬 검사](pr6-mileage-budget.md#로컬-검증-결과)에서 단위 456건을 포함한 자동화 568건, 모의 Gateway와 실제 Chrome 단일 101항목·공유 Redis 두 서버 104항목, 격리 Redis 14항목, 지도 런타임 설정 및 Docker 검사가 통과했다. 실제 Gateway·Tenant·Mileage 연동과 월 경계 경합은 미검증이다.
+
 ## PR 6 행안부 마일리지 지급 기준·예산 · 2026-12-30
 
 [이슈 #26](https://github.com/MoDuTa/admin-web/issues/26) · [WBS 3.2.3.3.3](https://docs.google.com/spreadsheets/d/1yUGJnFqO4EH9ueCh_frofyI9596Es-UPathFRgeWup4/edit?gid=822044532)에서 기존 #15의 플랫폼 약관에 이어 마일리지 기준과 예산을 연결했다. [명세 대조와 로컬 검증](pr6-mileage-budget.md)은 관리자 웹 `75aec8d`와 백엔드 `8cb0b91`을 기준으로 한다.
