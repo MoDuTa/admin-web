@@ -18,7 +18,7 @@
 
 - **중지**는 `ACTIVE`일 때만 가능하다. **종료**는 `REGISTERED`, `READY`, `ACTIVE`, `PAUSED`에서 행안부 대표만 가능하다. `ENDED`는 추가 예약을 허용하지 않는다.
 - 지자체당 `RESERVED`는 최대 한 건이다. 같은 종류를 바꿀 때는 교체 API를 한 번 호출한다. 다른 종류로 바꾸려면 관리자가 기존 예약을 명시적으로 취소한 뒤 별도로 등록한다.
-- [상세 조회 구현](https://github.com/MoDuTa/backend/blob/be97355/services/tenant/src/main/java/com/moduta/tenant/application/tenant/InspectTenant.java)은 예약과 작업 이력을 대조해 변경 권한을 계산한다. 예약의 `requestedBy`는 계정 번호다. 이 값으로 역할을 추정하지 않는다. `registrationDocument`는 지자체 최초 등록 공문이다. 예약의 등록 주체와 공문은 [작업 이력](https://github.com/MoDuTa/backend/blob/be97355/services/tenant/src/main/java/com/moduta/tenant/application/tenant/ListTenantHistory.java)에서 해당 예약 번호의 `SCHEDULE` 또는 `REPLACE` 행을 확인한다. 현재 이력 페이지에 일치하는 행이 있을 때만 해당 주체와 공문을 예약에 표시한다.
+- [상세 조회 구현](https://github.com/MoDuTa/backend/blob/be97355/services/tenant/src/main/java/com/moduta/tenant/application/tenant/InspectTenant.java)은 예약과 작업 이력을 대조해 변경 권한을 계산한다. 예약의 `requestedBy`는 계정 번호다. 이 값으로 역할을 추정하지 않는다. `registrationDocument`는 지자체 최초 등록 공문이다. 예약의 등록 주체와 공문은 [작업 이력](https://github.com/MoDuTa/backend/blob/be97355/services/tenant/src/main/java/com/moduta/tenant/application/tenant/ListTenantHistory.java)에서 해당 예약 번호의 `SCHEDULE` 또는 `REPLACE` 행을 확인한다. 현재 예약 번호와 이력의 `reservationNo`·`changeNo`가 같아야 한다. 등록 내역의 대상 상태와 예정 시각이 있으면 함께 대조한다. 일치하는 행을 찾으면 해당 세션·지자체·예약의 역할과 공문 번호·접수일만 화면에서 보관한다. 이력 쪽을 바꾸거나 커서 오류가 발생해도 유지하며, 확인 전에는 다른 쪽을 자동으로 탐색하지 않는다. 예약 교체·취소·적용이나 지자체·계정 전환, 패널 종료 시 이전 정보는 제거한다. 표시 정보는 권한 판단에 쓰지 않는다.
 
 ## 변경 API 9개
 
@@ -51,6 +51,24 @@
 
 기한 안내는 상세를 읽은 관리자 웹 서버 시각과 탭 안의 경과 시간을 사용한다. 백그라운드에서는 타이머를 멈추고 복귀 시 다시 계산한다. 적용 예정 시각이 지나면 변경을 제한한다. **운영 상태 새로고침**으로 실제 적용 여부를 확인한다. 최종 접수 기준은 Tenant 서버 시각이다.
 
+## 예약의 영향과 작업 이력
+
+[PR #21](https://github.com/MoDuTa/admin-web/pull/21) 리뷰 반영 시 [백엔드 75415f3](https://github.com/MoDuTa/backend/tree/75415f3c617ebc60e2a25cb3f4c00de7a2791dd1)의 F-TNT-05·06·08, [R-TNT-01](https://github.com/MoDuTa/backend/blob/75415f3/docs/tenant/Tenant_기능명세서.md#L184-L200), R-TNT-08과 C-10을 대조했다.
+
+- 등록·교체 확정 전과 현재 예약에 영향을 표시한다. 유효한 예약의 적용 시각부터 새 대여와 이용권 구매가 제한된다. 실제 상태 반영이 늦어도 제한 기준은 같다. 반납·미납 결제·환불은 계속할 수 있다.
+- 운영 중지 후에는 지자체 대표의 재개 요청과 행안부의 수락이 필요하다. 운영 종료는 재개할 수 없고 정책 저장과 계정 관리가 제한된다. 자산 등록은 종료 예정 시각부터 제한된다. 취소 화면에서는 해당 예약의 취소와 현재 상태 유지를 안내한다.
+
+기본 작업 이력과 운영 예약 탭은 [API-TNT-03·16](https://github.com/MoDuTa/backend/blob/75415f3/docs/tenant/Tenant_API명세서.md#L448-L465)의 같은 항목을 사용한다. `createdAt`은 **처리 시각**으로, `effectiveAt`은 **적용 예정 시각**으로 한국 시간(KST)에 맞춰 표시한다.
+
+| 작업 | 종류와 시각의 출처 | 예약 번호의 의미 |
+|---|---|---|
+| `SCHEDULE` | `afterValue.targetStatus`, `afterValue.effectiveAt` | 등록한 예약 |
+| `REPLACE` | `beforeValue`와 `afterValue`의 대상과 적용 예정 시각 | 새 예약. 교체 전 번호는 이 행에 없다 |
+| `CANCEL` | `beforeValue.targetStatus`, `beforeValue.effectiveAt` | 취소한 기존 예약 |
+| `APPLY` | `beforeValue.operationStatus`, `afterValue.operationStatus` | 적용한 예약 |
+
+[예약 변경 구현](https://github.com/MoDuTa/backend/blob/75415f3/services/tenant/src/main/java/com/moduta/tenant/application/tenant/StatusReservations.java#L171-L185)은 요약에 대상 상태와 시각만 담는다. [예약 적용 구현](https://github.com/MoDuTa/backend/blob/75415f3/services/tenant/src/main/java/com/moduta/tenant/application/tenant/ApplyStatusReservations.java#L71-L84)은 실제 적용 시각을 별도 `status_history`에 기록한다. 작업 이력에 없는 시각이나 이전 번호를 다른 값에서 계산하지 않는다. 일부 필드가 없어도 확인 가능한 작업과 다른 행을 계속 보여 준다.
+
 ## 결과 대조와 재확인
 
 [예정 처리 응답](https://github.com/MoDuTa/backend/blob/be97355/docs/tenant/Tenant_API명세서.md#obj-reservation-result)에서 `data.tenantId`는 요청 대상, `operationStatus`와 `appliedNo`는 변경 전 상태와 일치해야 한다. `version`과 `latestChangeNo`는 각각 1씩 증가한다. 중지의 `reservation.targetStatus`는 `PAUSED`, 종료는 `ENDED`다.
@@ -67,7 +85,7 @@
 
 접수 후 상세의 버전이 같다면 예약 번호·시각·사유·요청자 등도 저장 결과와 일치해야 한다. 이전 버전이거나 같은 버전에서 결과가 다르면 추가 변경을 막고 재조회를 안내한다. 적용이나 다른 작업으로 버전과 변경 번호가 더 올라갈 수 있으므로 접수 당시 결과와 현재 상세는 따로 표시한다.
 
-응답을 기다리는 동안 현재 탭의 `sessionStorage`에 세션 구분값과 지자체별로 요청 전 버전과 기존 예약 번호만 기록한다. 공문과 사유는 저장하지 않는다. 결과를 확인할 수 없으면 상세와 비어 있지 않은 작업 이력을 다시 읽고 관리자가 **조회 결과 확인**을 눌러야 추가 작업을 할 수 있다. 저장소를 사용할 수 없는 환경에서는 열린 패널에서만 이 안내가 유지된다. 탭 사이의 동시 변경은 서버의 버전·예약 번호 검사를 따른다.
+응답을 기다리는 동안 현재 탭의 `sessionStorage`에 세션 구분값과 지자체별로 요청 전 버전(`expectedVersion`), 최신 변경 번호(`latestChangeNo`), 기존 예약 번호만 기록한다. 여러 번 다시 조회해도 최초 기준을 유지한다. 예를 들어 요청 전 최신 변경 번호가 6이고 현재 8이라면 변경 7·8의 종류와 처리 주체, 적용 예정 시각을 확인한다. 이전 탭에서 변경 번호를 보관하지 않았다면 미확인으로 표시한다. 번호 증가만으로 요청 성공을 확정하지 않는다. 공문과 사유는 저장하지 않는다. 결과를 확인할 수 없으면 상세와 비어 있지 않은 작업 이력을 다시 읽고 관리자가 **조회 결과 확인**을 눌러야 추가 작업을 할 수 있다. 저장소를 사용할 수 없는 환경에서는 열린 패널에서만 이 안내가 유지된다. 탭 사이의 동시 변경은 서버의 버전·예약 번호 검사를 따른다.
 
 ## 오류별 안내 기준
 
@@ -75,7 +93,9 @@
 
 | HTTP | 코드 | 확인할 내용 |
 |---|---|---|
-| 400 | `TNT_INVALID_INPUT` | 사유, 날짜 형식, 대상 번호와 버전 |
+| 400 | `TNT_INVALID_INPUT` 상세 조회 | 지자체 번호 확인 및 재조회 |
+| 400 | `TNT_INVALID_INPUT` 작업 이력 | 조회 조건 확인. **처음부터 다시 조회**로 커서를 비우고 첫 쪽으로 이동 |
+| 400 | `TNT_INVALID_INPUT` 예약 변경 | 등록·교체 시 사유와 적용 시각, 취소 시 대상과 취소 사유 확인 |
 | 400 | `TNT_DOCUMENT_REQUIRED` | 행안부 공문 문서번호와 접수일 |
 | 400 | `TNT_CONFIRM_TEXT_MISMATCH` | 앞자리 0을 포함한 종료 대상 지자체 번호 |
 | 403 | `TNT_TENANT_SCOPE_DENIED`, `TNT_FORBIDDEN` | 로그인한 계정의 소속과 작업 권한 |
@@ -89,8 +109,8 @@
 
 [이슈 #20](https://github.com/MoDuTa/admin-web/issues/20) 기준으로 `npm ci`, `npm run lint`, `npx --no-install tsc --noEmit`, `npm run build`가 통과했다.
 
-- `npm test` 390건과 인증 19건, 플랫폼 30건, 작업 공간 30건, CI 정책 33건을 합쳐 **502건**이 통과했다. 신규 24건은 [예약 테스트](../scripts/tests/tenant-reservations.test.cjs) 22건과 [Gateway 검사](../scripts/tests/gateway.test.cjs) 2건이다. 지자체 등록·개통 및 정책 등을 다시 실행한 79건은 중복 집계하지 않았다.
-- 실제 Chrome에서 모의 Gateway로 단일 서버 80건, 공유 Redis와 Next.js 서버 2대 구성 83건을 통과했다. [예약 시나리오](../scripts/tenant-reservations-browser.cjs) 9건씩을 포함한다. 1440·1280·390px에서 권한과 관할, 교체·취소, 최소 대기 오류와 입력 유지, 충돌, 응답 유실, 접수 후 조회 실패, 시각 도래와 적용 재조회, 로그아웃·계정 전환을 확인했다. 기존 지도 검사는 모의 SDK와 대체 화면으로 실행했다.
+- `npm test` 410건과 인증 19건, 플랫폼 30건, 작업 공간 30건, CI 정책 33건을 합쳐 **522건**이 통과했다. 리뷰 반영으로 추가한 20건은 [이력](../scripts/tests/tenant-history.test.cjs) 11건, [예약 비교와 등록 정보](../scripts/tests/tenant-reservations.test.cjs) 3건, [Gateway 오류 처리](../scripts/tests/gateway.test.cjs) 6건이다. 지자체 등록·개통 및 정책 등을 다시 실행한 99건은 중복 집계하지 않았다.
+- 실제 Chrome에서 모의 Gateway로 단일 서버 87건, 공유 Redis와 Next.js 서버 2대 구성 90건을 통과했다. [예약 시나리오](../scripts/tenant-reservations-browser.cjs) 16건씩을 포함한다. 응답을 잃은 뒤 다른 관리자가 교체·취소한 사례, 변경 번호 유지와 증가, 일부 이력 누락, 페이지 이동과 늦게 도착한 응답, 커서 초기화 및 동일 번호의 다른 지자체도 검증했다. 1440·1280·390px에서 권한과 관할, 교체·취소, 최소 대기 오류와 입력 유지, 충돌, 응답 유실, 접수 후 조회 실패, 시각 도래와 적용 재조회, 로그아웃·계정 전환을 확인했다. 기존 지도 검사는 모의 SDK와 대체 화면으로 실행했다.
 - 기존 격리 Redis 통합 검사 14건을 통과했다. `PREPARE_ECR=false`로 `ci/images.py`에서 linux/amd64 이미지 빌드, `node` 사용자로 standalone 실행, `GET /` 200 및 OCI 검증을 마쳤다.
 
 ## 통합 검증과 운영 협의

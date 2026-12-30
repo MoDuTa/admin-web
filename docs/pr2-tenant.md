@@ -48,6 +48,7 @@
 - [등록 구현](https://github.com/MoDuTa/backend/blob/9cbc3f0/services/tenant/src/main/java/com/moduta/tenant/application/tenant/RegisterTenant.java#L75-L84)은 아웃박스에 남긴 직후 `isDeploymentRequested=false`를 반환한다. 등록은 유지하고 전달 여부 미확인을 안내한다. 배포 완료 후 대표 발급이 가능하다. 이 필드의 향후 유지 여부는 명세 7장의 협의 항목이다.
 - `READY`는 최초 활성화 6개, `PAUSED`는 이관 준비를 제외한 재개 5개 항목을 확인한다. 제출 때와 수락 때 모두 서버가 다시 점검한다. 수락이 미통과하면 대기를 유지한다. `TNT_STATUS_CHANGED`·`TNT_REQUEST_ALREADY_HANDLED`는 다시 조회한 뒤 처리한다.
 - [운영 중지·종료 예약](pr5-tenant-reservations.md)은 기존 상세에서 API-TNT-09~11·23~28로 등록·교체·취소한다. `availableActions`와 역할을 모두 확인하고 최신 `expectedVersion`과 교체·취소 대상 예약 번호를 사용한다. 행안부는 공문을 제출하고 종료 관련 작업은 지자체 번호도 직접 입력한다. 예약에는 멱등키가 없다. 결과가 불확실하면 재전송하지 않고 상세와 이력을 다시 확인한다.
+- 기본 작업 이력과 운영 예약에서 중지·종료, 작업 처리 시각, 교체 전후 적용 예정 시각을 구분한다. 조회 조건이나 커서 오류가 나면 첫 쪽부터 다시 볼 수 있다. 예약 현황에서 확인한 등록 주체와 공문은 이력 쪽 이동 중에도 유지한다. 응답 유실 시 요청 전후 최신 변경 번호와 해당 이력을 대조한다.
 
 ## 최종 검토에서 확인한 예외
 
