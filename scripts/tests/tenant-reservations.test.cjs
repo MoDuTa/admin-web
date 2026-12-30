@@ -6,7 +6,7 @@ const { roles } = require("../../src/lib/admin/access.ts");
 const { requestFor } = require("../../src/lib/admin/commands.ts");
 const { registry } = require("../../src/lib/admin/registry.ts");
 const { gateway } = require("../../src/lib/admin/gateway.ts");
-const { matchesReservationRead, reservationActions, reservationRequest, reservationResult,
+const { reservationCheckpoint, readCheckpoint, reservationOrigin, matchesReservationRead, reservationActions, reservationRequest, reservationResult,
   validReservationTime, validReservationState } = require("../../src/lib/admin/tenant-reservations.ts");
 
 const actor = roleCode => ({ roleCode, sessionType: "NORMAL", tenantId: roleCode.startsWith("TENANT_") ? "007" : null });
@@ -276,4 +276,44 @@ test("접수 후 같은 변경 번호의 상세는 사유·주체·시각까지 
     reservation:{...pending,status:"CANCELLED",closedChangeNo:7} };
   assert.ok(matchesReservationRead({...tenant,version:9,latestChangeNo:7},cancelled));
   assert.ok(!matchesReservationRead({...row,version:9,latestChangeNo:7},cancelled));
+});
+
+test("미확인 요청의 버전·변경 번호·예약 번호는 각각 제출 직전 값으로 고정한다", () => {
+  const row = { ...tenant, version: 10, latestChangeNo: 7, reservation: pending };
+  const original = reservationCheckpoint(row);
+  assert.deepEqual(original, { kind: "unknown", version: 10, latestChangeNo: 7, number: 6 });
+  for (const change of [7, 8, 9]) {
+    row.latestChangeNo = change;
+    row.version += 1;
+    row.reservation = null;
+    assert.deepEqual(readCheckpoint(JSON.parse(JSON.stringify(original))),
+      { kind: "unknown", version: 10, latestChangeNo: 7, number: 6 });
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(reservationCheckpoint(tenant))),
+    { kind: "unknown", version: 8, latestChangeNo: 6 });
+});
+
+test("이전 탭에 변경 번호가 없으면 버전으로 추정하지 않고 원문과 불필요한 값은 복구하지 않는다", () => {
+  const old = { kind: "unknown", version: 10, number: 6 };
+  const restored = readCheckpoint({ ...old, ...fields });
+  assert.deepEqual(JSON.parse(JSON.stringify(restored)), old);
+  for (const latestChangeNo of [0, -1, 1.5, "8", null]) {
+    assert.equal(readCheckpoint({ ...old, latestChangeNo }).latestChangeNo, undefined);
+  }
+  for (const value of [null, [], { ...old, kind: "success" }, { ...old, version: 0 }, { ...old, number: -1 }]) {
+    assert.equal(readCheckpoint(value), undefined);
+  }
+});
+
+test("현재 예약 등록·교체 이력만 화면에 쓰고 공문·요청 역할 외 원문은 보관하지 않는다", () => {
+  const row = { operationType: "REPLACE", reservationNo: 6, changeNo: 6, actorRole: "CENTRAL_MASTER",
+    ...fields, after: { targetStatus: "PAUSED", effectiveAt: "2027-01-01T15:00:00Z" } };
+  const result = { actorRole: row.actorRole, documentNo: row.documentNo, receivedOn: row.receivedOn };
+  assert.deepEqual(reservationOrigin(pending, [row]), result);
+  assert.deepEqual(reservationOrigin(pending, [{ ...row, operationType: "SCHEDULE" }]), result);
+  assert.equal(reservationOrigin(pending, []), undefined);
+  for (const patch of [{ changeNo: 5 }, { reservationNo: 5 }, { operationType: "CANCEL" }, { operationType: "APPLY" },
+    { actorRole: "SYSTEM" }, { after: { targetStatus: "ENDED" } }, { after: { effectiveAt: "2027-01-01T15:01:00Z" } }]) {
+    assert.equal(reservationOrigin(pending, [{ ...row, ...patch }]), undefined);
+  }
 });
