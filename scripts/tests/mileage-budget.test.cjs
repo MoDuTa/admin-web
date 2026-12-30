@@ -2,9 +2,10 @@
 require("./load.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { checkedMileage } = require("../../src/lib/admin/mileage.ts");
 const { requestFor } = require("../../src/lib/admin/commands.ts");
-const { budgetCommands, budgetOverview, budgetRequest, budgetResult, budgetMatches,
-  validBudgetRequest, validBudgetQuery, validAmount, points, budgetDelta, exhaustion, kstMonth } =
+const { budgetCommands, budgetOverview, budgetRequest, budgetResult, budgetMatches, latestBudgetTarget,
+  validBudgetRequest, validBudgetQuery, validAmount, isDeficit, points, budgetDelta, exhaustion, kstMonth } =
   require("../../src/lib/admin/mileage-budget.ts");
 
 const clock = Date.parse("2027-01-31T23:59:59.999+09:00");
@@ -286,4 +287,147 @@ test("API-MIL-05 총예산 재조회 결과와 입력액을 같은 회계연도�
   assert.deepEqual(request, before);
   assert.equal(validBudgetRequest({ ...request, body: { ...request.body, expectedTotalBudget: undefined } }), false);
   assert.equal(validBudgetRequest({ ...request, body: { ...request.body, allocated: "500" } }), false);
+});
+
+const overviewWith = unallocatedRemaining => checkedMileage("mileageBudgets", { query }, {
+  httpStatus: 200, data: { annual: { ...annual, unallocatedRemaining }, months: [month] },
+}).data;
+const resultWith = (request, saved, unallocatedRemaining) => checkedMileage(request.command, request, {
+  httpStatus: 200, data: { ...saved, unallocatedRemaining },
+}).data;
+const changed = { ...registered, totalBudget: "130000", changeType: "CHANGE", isAllocationStarted: false };
+
+test("API-MIL-03 BFF가 음수 미배정 잔액과 환불 차감을 함께 전달하고 전국·지자체 집계를 유지", () => {
+  for (const [balance, label] of [
+    ["1200000", "1,200,000P"], ["0", "0P"], ["-1", "-1P"], ["-200000", "-200,000P"],
+    ["-9007199254740993", "-9,007,199,254,740,993P"], ["-9223372036854775808", "-9,223,372,036,854,775,808P"],
+    [null, "미제공"],
+  ]) {
+    const result = JSON.parse(JSON.stringify(overviewWith(balance)));
+    assert.equal(result.annual.unallocatedRemaining, balance);
+    assert.equal(points(result.annual.unallocatedRemaining, "미제공"), label);
+    assert.deepEqual(result.months, [month]);
+    assert.equal(points(result.months[0].tenants[0].usedTotal), "-90P");
+  }
+});
+
+test("API-MIL-04·05 저장 응답의 음수 미배정 잔액을 보존하고 지자체 조정의 null은 거절", () => {
+  for (const balance of ["-1", "-200000", "-9223372036854775808", "0", "1200000"]) {
+    assert.equal(resultWith(adjust("120"), adjusted, balance).unallocatedRemaining, balance);
+    assert.equal(resultWith(upsert("130000"), changed, balance).unallocatedRemaining, balance);
+  }
+  assert.equal(resultWith(upsert("130000"), changed, null).unallocatedRemaining, null);
+  assert.throws(() => resultWith(adjust("120"), adjusted, null), { status: 502 });
+});
+
+test("API-MIL-03~05 미배정 잔액의 잘못된 부호·자료형·소수와 long 범위 이탈은 거절", () => {
+  for (const invalid of [undefined, -1, 1, true, [], {}, "", " ", "0.0", "-1.5", "n", "1e3", "01", "-01",
+    "-0", "-", "--1", "+1", "- 1", " 1", "-1 ", "1,000", "9223372036854775808", "-9223372036854775809"]) {
+    const malformed = { status: 502, code: "ADMIN_RESPONSE" };
+    assert.throws(() => overviewWith(invalid), malformed);
+    assert.throws(() => resultWith(adjust("120"), adjusted, invalid), malformed);
+    assert.throws(() => resultWith(upsert("130000"), changed, invalid), malformed);
+  }
+  assert.throws(() => read({}, month, { ...empty, unallocatedRemaining: "-1" }));
+});
+
+test("API-MIL-03~05 음수 입력값·동시 변경 기준·지급액은 계속 거절", t => {
+  t.mock.method(Date, "now", () => clock);
+  for (const [request, fields] of [
+    [adjust("120"), ["allocated", "expectedAllocated"]],
+    [upsert("130000"), ["totalBudget", "expectedTotalBudget"]],
+  ]) {
+    for (const field of fields) {
+      const invalid = { ...request, body: { ...request.body, [field]: "-1" } };
+      assert.equal(validBudgetRequest(invalid), false);
+      assert.throws(() => send(invalid.command, invalid), { status: 400 });
+    }
+  }
+  for (const field of ["totalBudget", "remainingBudget", "expiredEarnedTotal"])
+    assert.throws(() => read({}, month, { ...annual, [field]: "-1" }));
+  for (const field of ["allocated", "paidTotal", "potentialTotal", "nationalLimit"])
+    assert.throws(() => read({}, { ...month, [field]: "-1" }));
+  for (const field of ["allocated", "paidTotal", "potentialTotal", "plannedAmount"])
+    assert.throws(() => read({}, { ...month, tenants: [{ ...row, [field]: "-1" }] }));
+  assert.throws(() => resultWith(adjust("120"), { ...adjusted, paidTotal: "-1" }, "-1"), { status: 502 });
+  assert.throws(() => resultWith(upsert("130000"), { ...changed, remainingBudget: "-1" }, "-1"), { status: 502 });
+});
+
+test("API-MIL-04 미배정 부족분을 모두 해소하는 배정 감액만 허용하고 기지급액 하한 유지", () => {
+  const shortage = { annual: { ...annual, unallocatedRemaining: "-200" } };
+  assert.throws(() => adjust("1001", shortage), /미배정/);
+  assert.throws(() => adjust("801", shortage), /배정 예산을 감액/);
+  assert.equal(adjust("800", shortage).body.expectedAllocated, "1000");
+  assert.equal(adjust("120", shortage).body.allocated, "120");
+  assert.throws(() => adjust("119", shortage), /지급 총액/);
+});
+
+test("API-MIL-05 미배정 잔액이 음수일 때 부족분 이상 총예산 증액으로 복구 가능", () => {
+  const shortage = { ...annual, unallocatedRemaining: "-200000" };
+  assert.throws(() => upsert("119999", shortage), /미배정/);
+  assert.throws(() => upsert("319999", shortage), /총예산을 증액/);
+  assert.equal(upsert("320000", shortage).body.expectedTotalBudget, annual.totalBudget);
+  assert.equal(upsert("320001", shortage).body.totalBudget, "320001");
+});
+
+test("API-MIL-03 정상·부족·회복 재조회에 따라 경고를 변경하고 숫자 0P와 미제공을 구분", () => {
+  const balances = ["1200000", "-200000", "-1", "0", "200000", null];
+  const states = balances.map(balance => isDeficit(overviewWith(balance).annual.unallocatedRemaining));
+  assert.deepEqual(states, [false, true, true, false, false, false]);
+});
+
+test("API-MIL-04 충돌 후 재검토 시 이전 요청을 보존하고 최신 배정액·지급액·미배정 잔액을 적용", () => {
+  const request = adjust("1400", {}, "추가 배정");
+  const original = structuredClone(request);
+  const current = { ...row, allocated: "1300", paidTotal: "390", exhaustionRate: 30, allocType: "ADJUSTED" };
+  const overview = read({ tenantId: "007" }, { ...month, tenants: [current] }, { ...annual, unallocatedRemaining: "100" });
+  const latest = latestBudgetTarget(request, overview);
+  assert.equal(budgetMatches(request, overview), false);
+  assert.throws(() => budgetRequest(latest, "389", "", clock), /지급 총액/);
+  assert.throws(() => budgetRequest(latest, "1401", "", clock), /미배정/);
+  const next = budgetRequest(latest, request.body.allocated, request.body.changeReason, clock);
+  assert.deepEqual(next.body, { ...original.body, expectedAllocated: "1300" });
+  assert.equal(budgetDelta(next.body.allocated, next.body.expectedAllocated), "증액 100P");
+  assert.deepEqual(request, original);
+});
+
+test("API-MIL-05 총예산 재검토 시 새로운 요청에만 최신 총예산을 적용하고 사유와 원래 요청 보존", () => {
+  const request = upsert("130000", annual, "하반기 증액");
+  const original = structuredClone(request);
+  const overview = read({}, month, { ...annual, totalBudget: "125000" });
+  const latest = latestBudgetTarget(request, overview);
+  const next = budgetRequest(latest, request.body.totalBudget, request.body.changeReason, clock);
+  assert.deepEqual(next.body, { ...original.body, expectedTotalBudget: "125000" });
+  assert.equal(budgetDelta(next.body.totalBudget, next.body.expectedTotalBudget), "증액 5,000P");
+  assert.deepEqual(request, original);
+});
+
+test("API-MIL-04~05 재조회 연도·월·지자체 불일치와 기존 배정 행 누락은 재검토와 금액 일치 판정에서 제외", () => {
+  const request = adjust("1400");
+  const same = { ...month, tenants: [{ ...row, allocated: "1400" }] };
+  const otherYear = { annual: { ...annual, fiscalYear: 2028, totalBudget: "130000" }, months: [same] };
+  for (const [sent, overview] of [
+    [upsert("130000"), otherYear],
+    [request, otherYear],
+    [request, { annual, months: [{ ...same, targetMonth: "2027-02" }] }],
+    [request, read({}, { ...month, tenants: [{ ...same.tenants[0], tenantId: "008" }] })],
+    [request, read({ tenantId: "007" }, { ...month, tenants: [] })],
+  ]) {
+    assert.equal(latestBudgetTarget(sent, overview), undefined);
+    assert.equal(budgetMatches(sent, overview), false);
+  }
+});
+
+test("API-MIL-04 최초 배정의 빈 조회는 허용하고 자동 배정 저장 중인 행은 표시하되 재제출 차단", () => {
+  const filter = { tenantId: "009" };
+  const request = adjust("500", filter);
+  const vacant = read(filter, { ...month, tenants: [] });
+  const latest = latestBudgetTarget(request, vacant);
+  assert.deepEqual(budgetRequest(latest, "500", "", clock), request);
+  assert.equal(budgetMatches(request, vacant), false);
+  assert.equal(latestBudgetTarget(request, read()), undefined);
+  const pending = read(filter, { ...month, tenants: [{ ...unassigned, ...filter, plannedAmount: "0" }] });
+  const waiting = latestBudgetTarget(request, pending);
+  assert.deepEqual(waiting, { annual, month: pending.months[0], ...filter });
+  assert.throws(() => budgetRequest(waiting, "500", "", clock), /자동 배정/);
 });

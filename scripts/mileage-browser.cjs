@@ -48,8 +48,10 @@ function overview({fromMonth,toMonth,tenantId}) {
   const totalBudget = state.annual.get(fiscalYear) ?? null;
   const expiredEarnedTotal = current?"3400":"0";
   const remainingBudget = current?String(BigInt(totalBudget)-BigInt(sum("paidTotal"))+3400n):totalBudget;
-  const unallocatedRemaining = current?String(BigInt(remainingBudget)-BigInt(sum("allocated"))+
-    BigInt(sum("paidTotal"))-1800000n):null;
+  // Allow signed server snapshots without attributing them to a particular event.
+  const unsaved = state.tenants.reduce((sum,row)=>row.allocated===null?sum+BigInt(row.plannedAmount ?? "0"):sum,0n);
+  const unallocatedRemaining = current?state.reportedRemaining ?? String(BigInt(remainingBudget)-BigInt(sum("allocated"))+
+    BigInt(sum("paidTotal"))-unsaved):null;
   const annual = {fiscalYear,totalBudget,remainingBudget,unallocatedRemaining,expiredEarnedTotal,
     registeredAt:state.registeredAt.get(fiscalYear) ?? null,changedAt:current?state.changedAt ?? null:null};
   const months=[];
@@ -82,6 +84,9 @@ function adjust({tenantId,targetMonth,allocated,expectedAllocated}) {
   return {tenantId,targetMonth,allocated,allocType:t.allocType,status,paidTotal:t.paidTotal,
     unallocatedRemaining:currentAnnual().unallocatedRemaining};
 }
+
+const rejectedBudgets=["MIL_UNALLOCATED_EXCEEDED","MIL_BUDGET_BELOW_PAID","MIL_BUDGET_NOT_READY"];
+const isConflict=fault=>fault==="conflict" || fault==="ended" || rejectedBudgets.includes(fault);
 
 async function handleMileage({actor,req,url,body,send}) {
   if (!state) return false;
@@ -130,6 +135,10 @@ async function handleMileage({actor,req,url,body,send}) {
     if (conflict) error("MIL_RULE_CHANGED",409);
     else send({data:state.rules[0]});
   } else if (resource==="budgets") {
+    if (rejectedBudgets.includes(state.fault)) {
+      error(state.fault,409);
+      return true;
+    }
     if (state.fault==="ended") {
       error("MIL_TENANT_ENDED",409);
       return true;
@@ -235,7 +244,7 @@ async function save(page,resource,body,fault) {
     const submit=button(dialog(page),"저장");
     await submit.waitFor();
     await Promise.all([
-      response(page,command,["conflict","ended"].includes(fault)?409:200),
+      response(page,command,isConflict(fault)?409:200),
       response(page,resource==="rules"?"mileageRules":"mileageBudgets",fault==="read"?503:200),
       submit.evaluate(el=>{el.click();el.click();}),
     ]);
@@ -322,6 +331,170 @@ async function reviewBudget(page,value,reason,annual=false) {
   assert.ok((await dialog(page).innerText()).includes(reason));
 }
 
+async function checkFact(page,label,expected) {
+  const value=dialog(page).locator("dt").filter({hasText:new RegExp("^"+label+"$")}).locator("xpath=following-sibling::dd");
+  await value.filter({hasText:new RegExp("^"+expected+"$")}).waitFor();
+  assert.equal(await value.innerText(),expected,label);
+}
+
+async function captureWidths(page,name,target) {
+  for (const [width,height] of [[1440,1080],[1280,960],[390,844]]) {
+    await page.setViewportSize({width,height});
+    await capture(page,name+"-"+width,target);
+  }
+  await page.setViewportSize({width:1440,height:1080});
+}
+
+async function checkBudgetRefresh(page) {
+  const previous=state;
+  state=fixture();
+  state.annual.set(year,"11196600");
+  const modal=dialog(page);
+  const recheck=(name="다시 조회",status=200) =>
+    Promise.all([response(page,"mileageBudgets",status),click(modal,name)]);
+  const attempt={tenantId:"007",targetMonth:month,allocated:"7400000",expectedAllocated:"7000000",
+    changeReason:"참여 지자체 배정 재검토"};
+  await page.goto(budgetPath);
+  await click(row(page,"가람시"),"조정");
+  await checkFact(page,"미배정 남은 예산","1,200,000P");
+  await reviewBudget(page,attempt.allocated,attempt.changeReason);
+  // Other changes before our save. The conflict handler also raises 007's allocation by 500,000P.
+  adjust({tenantId:"008",targetMonth:month,allocated:"1700000",expectedAllocated:"1200000"});
+  state.tenants[0].paidTotal="1800000";
+  await save(page,"budgets",attempt,"conflict");
+  await visible(modal,/다른 관리자/);
+  await checkFact(page,"최신 미배정 남은 예산","200,000P");
+  await recheck();
+  await checkFact(page,"최신 미배정 남은 예산","200,000P");
+  await checkFact(page,"최신 지급 총액","1,800,000P");
+  await checkFact(page,"최신 배정 예산","7,500,000P");
+  await checkFact(page,"최초 확인 금액","7,000,000P");
+  await checkFact(page,"요청 금액","7,400,000P");
+  await captureWidths(page,"11-latest-budget",modal.getByText("200,000P",{exact:true}));
+  console.log("PASS mileage / conflict and manual refresh show latest balance, paid total and allocation before re-review");
+
+  state.fault="read";
+  state.failRead=true;
+  await recheck("다시 조회",503);
+  await visible(modal,/최신 예산 정보를 확인하지 못했습니다/);
+  assert.equal(await modal.getByText("최신 미배정 남은 예산",{exact:true}).count(),0);
+  assert.equal(await button(modal,"다시 검토").count(),0);
+  await recheck("다시 시도");
+  state.fault=undefined;
+  await checkFact(page,"최신 미배정 남은 예산","200,000P");
+  console.log("PASS mileage / failed read has no stale result, successful retry restores the current balance");
+
+  // Hold only delivery of the next parsed MIL-03 payload. Both HTTP requests still pass through the BFF.
+  await page.evaluate(()=>{
+    const read=Response.prototype.json;
+    Response.prototype.json=async function() {
+      const value=await read.call(this);
+      if (this.url.endsWith("/internal/admin/run") && value?.data?.annual) {
+        Response.prototype.json=read;
+        await new Promise(resolve=>{ window.releaseBudgetRead=resolve; });
+      }
+      return value;
+    };
+  });
+  await recheck();
+  await page.waitForFunction(()=>!!window.releaseBudgetRead);
+  state.reportedRemaining="-200000";
+  await recheck();
+  await checkFact(page,"최신 미배정 남은 예산","-200,000P");
+  await page.evaluate(async ()=>{
+    window.releaseBudgetRead();
+    delete window.releaseBudgetRead;
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  });
+  await checkFact(page,"최신 미배정 남은 예산","-200,000P");
+  await visible(modal,/미배정 잔액이 부족합니다/);
+  await checkFact(page,"최초 확인 금액","7,000,000P");
+  await visible(modal,attempt.changeReason);
+  await captureWidths(page,"12-negative-conflict",modal.getByText("-200,000P",{exact:true}));
+  state.reportedRemaining=undefined;
+  await recheck();
+  await checkFact(page,"최신 미배정 남은 예산","200,000P");
+  assert.doesNotMatch(await modal.innerText(),/미배정 잔액이 부족합니다/);
+  assert.equal(state.writes,1);
+  await click(modal,"다시 검토");
+  assert.equal(await modal.getByLabel(/조정 후 배정 예산/).inputValue(),attempt.allocated);
+  assert.equal(await modal.getByLabel(/변경 사유/).inputValue(),attempt.changeReason);
+  await visible(modal,"감액 100,000P");
+  await click(modal,"변경 내용 확인");
+  await save(page,"budgets",{...attempt,expectedAllocated:"7500000"});
+  console.log("PASS mileage / delayed response ignored, negative balance and recovery, preserved input, explicit rebase only");
+
+  state=fixture();
+  state.reportedRemaining="-200000";
+  await page.goto(budgetPath);
+  await visible(row(page,"가람시"),"-1,200P");
+  await visible(page,/미배정 잔액이 부족합니다/);
+  const national=page.getByRole("table",{name:"전국 월별 예산 집행 현황"});
+  await visible(national,"8,200,000P");
+  await visible(national,"2,900,000P");
+  await visible(row(page,"한울군"),"1,200,000P");
+  const negative=page.locator(".mileage-stats").getByText("-200,000P",{exact:true});
+  await negative.waitFor();
+  await captureWidths(page,"13-negative-budget");
+  await click(row(page,"가람시"),"조정");
+  const amount=modal.getByLabel(/조정 후 배정 예산/);
+  await amount.fill("7000001");
+  assert.ok(await button(modal,"변경 내용 확인").isDisabled());
+  await amount.fill("6800000");
+  assert.ok(await button(modal,"변경 내용 확인").isEnabled());
+  await click(modal,"닫기");
+  await click(page,"총예산 변경");
+  const annual=modal.getByLabel(/변경 후 총예산/);
+  await annual.fill("119999999");
+  assert.ok(await button(modal,"변경 내용 확인").isDisabled());
+  await annual.fill("120200000");
+  assert.ok(await button(modal,"변경 내용 확인").isEnabled());
+  await click(modal,"닫기");
+  state.reportedRemaining=undefined;
+  await Promise.all([response(page,"mileageBudgets"),click(page,"새로고침")]);
+  await visible(page,"110,003,400P");
+  assert.doesNotMatch(await page.locator(".live").innerText(),/미배정 잔액이 부족합니다/);
+  assert.equal(state.writes,0);
+  console.log("PASS mileage / signed balance with national and tenant totals, allowed recovery, normal refresh at 1440/1280/390");
+  await checkRejectedAdjustments(page);
+  state=previous;
+}
+
+async function checkRejectedAdjustments(page) {
+  const modal=dialog(page);
+  for (const code of rejectedBudgets) {
+    const ready=code!=="MIL_BUDGET_NOT_READY";
+    const body={tenantId:ready?"007":"009",targetMonth:month,expectedAllocated:ready?"7000000":null,
+      allocated:!ready?"500000":code==="MIL_BUDGET_BELOW_PAID"?"1700000":"7400000",changeReason:"배정 검토"};
+    if (ready) await click(row(page,"가람시"),"조정");
+    else {
+      state.reportedRemaining=undefined;
+      await search(page,body.tenantId);
+      await click(page,"최초 배정");
+    }
+    await reviewBudget(page,body.allocated,body.changeReason);
+    if (code==="MIL_UNALLOCATED_EXCEEDED") state.reportedRemaining="200000";
+    if (code==="MIL_BUDGET_BELOW_PAID") Object.assign(state.tenants[0],{paidTotal:"1800000",exhaustionRate:25.7});
+    if (!ready) state.tenants.splice(2,0,{...state.tenants[2],tenantId:"009",plannedAmount:"500000"});
+    await save(page,"budgets",body,code);
+    if (ready) {
+      if (code==="MIL_UNALLOCATED_EXCEEDED") await checkFact(page,"최신 미배정 남은 예산","200,000P");
+      else await checkFact(page,"최신 지급 총액","1,800,000P");
+      await click(modal,"다시 검토");
+      assert.equal(await modal.getByLabel(/조정 후 배정 예산/).inputValue(),body.allocated);
+      assert.ok(await button(modal,"변경 내용 확인").isDisabled());
+    } else {
+      await visible(modal,/준비되지 않았습니다/);
+      await button(modal,"다시 조회").waitFor();
+      await checkFact(page,"최신 미배정 남은 예산","109,503,400P");
+      assert.equal(await button(modal,"다시 검토").count(),0);
+    }
+    await click(modal,"닫기");
+  }
+  assert.equal(state.writes,3);
+  console.log("PASS mileage / unallocated and paid bounds recomputed on re-review, pending allocation cannot be resubmitted");
+}
+
 async function checkMonthly(page) {
   await page.goto(budgetPath);
   const first=row(page,"가람시");
@@ -397,8 +570,12 @@ async function checkAnnual(page) {
   await reviewBudget(page,update.totalBudget,update.changeReason,true);
   await save(page,"annual-budgets",update,"conflict");
   await visible(dialog(page),"122,000,000P");
+  await checkFact(page,"최신 총예산","122,000,000P");
+  await checkFact(page,"최초 확인 금액","120,000,000P");
+  await checkFact(page,"요청 금액","130,000,000P");
   await click(dialog(page),"다시 검토");
   assert.equal(await dialog(page).getByLabel(/변경 후 총예산/).inputValue(),update.totalBudget);
+  assert.equal(await dialog(page).getByLabel(/변경 사유/).inputValue(),update.changeReason);
   await click(dialog(page),"변경 내용 확인");
   update.expectedTotalBudget="122000000";
   await capture(page,"07-annual-review",dialog(page));
@@ -456,13 +633,14 @@ async function checkMileage({browser,origin,watchPage,errors,workspaceLogin}) {
   const context=await browser.newContext({baseURL:origin,viewport:{width:1440,height:1080},timezoneId:"UTC"});
   try {
     const page=await watchPage(context,errors,(path,status)=>path==="/internal/admin/run" &&
-      ((status===409 && ["conflict","ended"].includes(state?.fault)) || (status===503 && state?.fault==="read")));
+      ((status===409 && isConflict(state?.fault)) || (status===503 && state?.fault==="read")));
     await page.goto("/login");
     await readyForNavigation(page);
     await workspaceLogin(page,origin,"master","CENTRAL_MASTER","/national","전국 운영 현황");
     for (const url of [rulePath,budgetPath]) await page.locator('nav a[href="'+url+'"]').first().waitFor();
     await readyForNavigation(page);
     await checkRules(page);
+    await checkBudgetRefresh(page);
     await checkMonthly(page);
     await checkAnnual(page);
 
