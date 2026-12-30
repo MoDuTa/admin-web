@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 // Real Chrome and Next handlers. All Station responses below are loopback fixtures.
 const assert = require("node:assert/strict");
+const mockNaver = require("./mock-naver.cjs");
 const base = "/api/admin/station";
 const id = n => "019adc55-9131-7542-8901-" + String(n).padStart(12,"0");
 const inspectionId = id(20);
@@ -34,6 +35,12 @@ function handleStations({req,url,body,send,actor}) {
   const size=Number(q.get("size"));
   const page=(data,nextCursor=null)=>send({data,page:{size,nextCursor}});
   if (path==="/stations" && req.method==="GET") {
+    if (s.onList) {
+      assert.equal(size,100);
+      assert.equal(q.has("status"),false);
+      s.onList(q.get("cursor"),page,send);
+      return true;
+    }
     const rows=[s.first,s.next,...s.extra].map(item);
     if (size===100) {
       assert.equal(q.has("status"),false);
@@ -99,6 +106,7 @@ function handleStations({req,url,body,send,actor}) {
     assert.equal(req.method,"GET");
     const row=[s.first,s.next,...s.extra].find(r=>path==="/stations/"+r.stationId);
     assert.ok(row,"Unexpected admin station route "+path);
+    if (s.details) s.details.push(row.stationId);
     send({data:row});
   }
   return true;
@@ -215,6 +223,155 @@ async function checkStations({browser,origin,watchPage,workspaceLogin,errors}) {
       console.log("PASS beacon / "+width+"px / installation and open inspection filters, station detail, closure and refresh");
     } finally { await context.close(); state=undefined; }
   }
+  await checkRoadMap({browser,origin,watchPage,workspaceLogin,errors});
+}
+
+async function checkRoadMap({browser,origin,watchPage,workspaceLogin,errors}) {
+  const context=await browser.newContext({baseURL:origin,viewport:{width:1280,height:900}});
+  try {
+    await mockNaver(context);
+    const page=await watchPage(context,errors,(path,status)=>path==="/internal/admin/run" &&
+      status===503 && !!state?.onList);
+    await page.goto("/login");
+    await workspaceLogin(page,origin,"town","TENANT_MASTER","/seoul","현장 운영");
+    assert.equal(await page.evaluate(()=>!!window.mapTest),false);
+    const first=fixture("007","시청 광장",37.566,1);
+    const next=fixture("007","강변역",37.535,2);
+    const twin={...fixture("007","시청 동문",first.latitude,3),longitude:first.longitude};
+    const invalid={...fixture("007","좌표 누락",null,4)};
+    state={tenant:"007",first,next,extra:[twin,invalid],follow:0,details:[]};
+    await page.goto("/seoul/inventory");
+    const table=page.locator(".live table");
+    const cluster=page.locator('.map-symbol[data-tone="cluster"]');
+    const ready=()=>page.locator('.map-canvas[aria-busy="false"]').waitFor();
+    await ready();
+    await page.getByText(/좌표를 확인할 수 없는 1곳/).waitFor();
+    await page.getByText("24대 · 거치대 20개",{exact:true}).waitFor();
+    await cluster.click();
+    await page.getByText("시청 동문 광장",{exact:true}).waitFor();
+    assert.equal(await button(table,twin.stationName).getAttribute("aria-pressed"),"true");
+    await cluster.click();
+    await page.getByText("시청 광장 광장",{exact:true}).waitFor();
+    await click(page,"전체 보기");
+    await click(table,next.stationName);
+    await page.getByText("강변역 광장",{exact:true}).waitFor();
+    await page.waitForFunction(()=>window.mapTest.map.getCenter().lat()===37.535);
+    assert.deepEqual(state.details,[first.stationId,twin.stationId,first.stationId,next.stationId]);
+    await click(page,"전체 보기");
+    await page.waitForFunction(()=>window.mapTest.markers===2);
+    const created=await page.evaluate(()=>window.mapTest.created);
+    await page.evaluate(()=>{
+      const map=window.mapTest.map;
+      map.setCenter(new window.naver.maps.LatLng(map.getCenter().lat()+0.00001,map.getCenter().lng()));
+    });
+    const before=await page.evaluate(()=>window.mapTest.map.getSize().width);
+    await page.setViewportSize({width:1440,height:900});
+    await page.waitForFunction(width=>window.mapTest.map.getSize().width!==width &&
+      window.mapTest.map.getSize().width===document.querySelector(".map-canvas").clientWidth,before);
+    assert.equal(await page.evaluate(()=>window.mapTest.created),created);
+    assert.equal(state.follow,1);
+    assert.equal(state.details.length,4);
+    console.log("PASS mock road map / same coordinates, detail only on selection, reuse on pan, resize");
+
+    await page.getByText("관할 전체 대여소 기준",{exact:true}).waitFor();
+    const empty=button(page,"강변역 · 운영 · 0대");
+    await empty.focus();
+    await page.keyboard.press("Enter");
+    await page.getByText("강변역 광장",{exact:true}).waitFor();
+    await click(page,"전체 보기");
+    const pair=button(page,"인접 대여소 2곳 · 다음 지점 선택");
+    await pair.focus();
+    await page.keyboard.press("Space");
+    await page.getByText("시청 광장 광장",{exact:true}).waitFor();
+    await page.waitForFunction(()=>document.querySelector('.map-symbol[data-tone="cluster"]')?.getAttribute("aria-pressed")==="true");
+    await button(table,next.stationName).focus();
+    await page.keyboard.press("Enter");
+    await page.getByText("강변역 광장",{exact:true}).waitFor();
+    console.log("PASS keyboard / named marker, same-coordinate cluster and table selection");
+
+    await page.getByRole("combobox",{name:"재고 상태",exact:true}).selectOption("empty");
+    await page.getByLabel("대여소명·번호").fill("강변");
+    await click(page,"조회");
+    await page.getByText("검색 조건에 맞는 대여소 기준",{exact:true}).waitFor();
+    await page.waitForFunction(()=>window.mapTest.markers===1);
+    assert.equal(await table.locator("tbody tr").count(),1);
+    await page.getByLabel("대여소명·번호").fill("없음");
+    await click(page,"조회");
+    await page.getByText("조건에 맞는 대여소가 없습니다.").waitFor();
+    const cleared=()=>page.waitForFunction(()=>!window.mapTest.map && !window.mapTest.listeners && !window.mapTest.markers);
+    await cleared();
+    await click(page,"초기화");
+    await ready();
+    for(let i=0;i<3;i++){
+      await click(page,"목록만 보기");
+      await cleared();
+      await click(page,"전체 지도");
+      await ready();
+    }
+    assert.equal(state.follow,1);
+    assert.equal(await page.evaluate(()=>window.mapTest.loads),1);
+    console.log("PASS mock road map / stock and name filters, empty result, unmount and reuse SDK");
+
+    await page.evaluate(()=>window.navermap_authFailure());
+    await page.getByText(/지도 인증에 실패/).waitFor();
+    await cleared();
+    await click(table,next.stationName);
+    await page.getByText("강변역 광장",{exact:true}).waitFor();
+    await click(page,"지도 다시 시도");
+    await ready();
+    assert.equal(await page.evaluate(()=>window.mapTest.loads),2);
+    assert.equal(state.follow,1);
+    await layout(page);
+    console.log("PASS mock road map / late authentication error, fallback selection and SDK retry");
+
+    // Hold the last page until the initial point has actually been drawn.
+    let release;
+    state.onList=(key,show,send)=>{
+      if (!key) return show([item(first)],"second");
+      if (key==="second") return show([item(next)],"third");
+      assert.equal(key,"third");
+      release=()=>send({code:"GWY_UPSTREAM_UNAVAILABLE"},503);
+    };
+    await click(page,"새로고침");
+    await page.getByText("시청 광장 광장",{exact:true}).waitFor();
+    await ready();
+    await page.waitForFunction(()=>window.mapTest.markers===1);
+    release();
+    await page.getByText(/전체 목록을 불러오지 못했습니다/).waitFor();
+    await page.getByText(/부분 집계/).waitFor();
+    await page.waitForFunction(()=>window.mapTest.markers===2);
+    assert.equal(await button(table,next.stationName).getAttribute("aria-pressed"),"true");
+    await page.getByText("강변역 광장",{exact:true}).waitFor();
+    console.log("PASS partial cursor failure / include every retained point in initial bounds");
+
+    // Clear the previous selection before testing changes to the first row.
+    await click(page,"초기화");
+    await page.getByText("24대 · 거치대 20개",{exact:true}).waitFor();
+    state.onList=(key,show)=>{
+      if (!key) return show([item(first)],"next");
+      release=()=>{
+        first.status="PAUSED";
+        first.inventory={...first.inventory,availableCount:8};
+        show([item(first),item(next)]);
+      };
+    };
+    await click(page,"다시 시도");
+    await page.getByText(/전체 대여소 조회 중/).waitFor();
+    await page.getByText("24대 · 거치대 20개",{exact:true}).waitFor();
+    await ready();
+    await click(page,"지도 확대");
+    const userZoom=await page.evaluate(()=>window.mapTest.map.getZoom());
+    release();
+    await page.getByText("8대 · 거치대 20개",{exact:true}).waitFor();
+    await page.getByText("관할 전체 대여소 기준",{exact:true}).waitFor();
+    await button(page,"시청 광장 · 일시 중지 · 8대").waitFor();
+    assert.equal(await page.evaluate(()=>window.mapTest.map.getZoom()),userZoom);
+    await page.getByLabel("대여소명·번호").fill("강변");
+    await page.getByLabel("대여소명·번호").press("Enter");
+    await button(page,"강변역 · 운영 · 0대").waitFor();
+    assert.equal(await table.locator("tbody tr").count(),1);
+    console.log("PASS last cursor / preserve manual zoom, refresh changed detail, refit new search");
+  } finally { await context.close(); state=undefined; }
 }
 
 module.exports={handleStations,checkStations};

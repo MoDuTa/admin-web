@@ -129,7 +129,7 @@ async function startServer(gatewayPort, servers, redisUrl, preview = false) {
   socket.close();
   const origin = "http://"+host+":"+port;
   const server = spawn(process.execPath, [".next/standalone/server.js"],
-    { env:{...process.env, ADMIN_SESSION_REDIS_URL:redisUrl, PORT:String(port), HOSTNAME:host, ADMIN_WEB_ORIGIN:origin, MODUTA_GATEWAY_URL:"http://"+host+":"+gatewayPort,
+    { env:{...process.env, NEXT_PUBLIC_NAVER_MAP_CLIENT_ID:"", ADMIN_SESSION_REDIS_URL:redisUrl, PORT:String(port), HOSTNAME:host, ADMIN_WEB_ORIGIN:origin, MODUTA_GATEWAY_URL:"http://"+host+":"+gatewayPort,
         ADMIN_WEB_LOCAL_MODE:"true", ADMIN_SESSION_ENCRYPTION_KEY:Buffer.alloc(32, 7).toString("base64"),
         ADMIN_PLATFORM_PREVIEW: String(preview), TRUST_CLOUDFRONT_VIEWER_ADDRESS:"false"}, stdio:"inherit" });
   servers.push(server);
