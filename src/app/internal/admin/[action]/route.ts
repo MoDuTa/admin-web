@@ -199,7 +199,8 @@ export async function POST(req: NextRequest, { params }: Params) {
       () => authorized(id, input.context, spec)));
   } catch (error) {
     const e = error instanceof ApiError ? error : new ApiError(500, "ADMIN_ERROR");
-    const result = reply({ code: e.code, message: e.message, requestId: e.requestId, retryAfter: e.retryAfter }, e.status);
+    const result = reply({ code: e.code, message: e.message, requestId: e.requestId, retryAfter: e.retryAfter,
+      earliestEffectiveAt: e.earliestEffectiveAt }, e.status);
     if (e.status === 401 && ["ADMIN_EXPIRED", "GWY_SESSION_ENDED", "GWY_AUTH_REQUIRED"].includes(e.code) && action !== "login")
       await expireIfGone(result, id);
     if (e.retryAfter) result.headers.set("Retry-After", String(e.retryAfter));

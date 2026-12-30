@@ -9,6 +9,7 @@ function tenant(tenantId, tenantName, operationStatus) {
   return {tenantId, tenantName, operationStatus, officialCode:tenantId.padStart(10,"0"), registeredAt:now,
     deploymentStatus:"COMPLETED", masterIssuanceStatus:operationStatus === "REGISTERED" ? "NOT_ISSUED" : "ISSUED",
     mapBounds:{southLatitude:35,northLatitude:36,westLongitude:127,eastLongitude:128}, version:1,
+    appliedNo:1, latestChangeNo:1, reservation:null,
     flags:{isAccountManageAllowed:true,isPolicySaveAllowed:true}};
 }
 function check(passed) {

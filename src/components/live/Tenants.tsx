@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { roles, validTenant, type Profile, type Role } from "@/lib/admin/access";
+import { useEffect, useRef, useState } from "react";
+import { validTenant, type Profile } from "@/lib/admin/access";
 import { call, requestId, RequestError } from "@/lib/admin/client";
 import { uuid7 } from "@/lib/admin/commands";
 import { tenantActions, tenantForm, pastRecords, statuses, type ActivationRetry, type Comparison, type Tenant, type TenantDetail } from "@/lib/admin/tenants";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Credential, date, Dialog, Facts, uncertain, useMutation, usePages, useRead, values, type Issued } from "./AccountParts";
+import { TenantHistory, useTenantHistory } from "./TenantHistory";
+import { TenantReservations } from "./TenantReservations";
 import { ActivationTools, TenantWorkspace } from "./TenantRequests";
 
 const labels: Record<string, string> = {
@@ -19,28 +21,10 @@ const labels: Record<string, string> = {
 };
 const bounds = { southLatitude: "남쪽 위도", northLatitude: "북쪽 위도", westLongitude: "서쪽 경도", eastLongitude: "동쪽 경도" } as const;
 const label = (code: string) => Object.hasOwn(labels, code) ? labels[code] : code;
-const unavailable = "운영 중지·종료 예약 기능은 준비 중입니다.";
-
-type HistoryRow = {
-  historyId: number; createdAt: string; actorRole: string; operationType: string;
-  documentNo?: string; reason?: string; afterValue?: { result?: string };
-};
 
 function History({ profile, tenantId }: { profile: Profile; tenantId: string }) {
-  const { data, feedback, controls } = usePages<HistoryRow>(profile, profile.tenantId ? "ownTenantHistory" : "tenantHistory", { tenantId });
-  return <>
-    <h3>작업 이력</h3>
-    {feedback ?? (data?.length ? <Table>
-      <TableHeader><TableRow><TableHead>일시</TableHead><TableHead>작업</TableHead><TableHead>처리 주체</TableHead>
-        <TableHead>문서·사유</TableHead></TableRow></TableHeader>
-      <TableBody>{data.map(item => <TableRow key={item.historyId}>
-        <TableCell>{date(item.createdAt)}</TableCell><TableCell>{label(item.operationType)}</TableCell>
-        <TableCell>{Object.hasOwn(roles, item.actorRole) ? roles[item.actorRole as Role] : label(item.actorRole)}</TableCell>
-        <TableCell>{item.documentNo ?? item.reason ?? item.afterValue?.result ?? "—"}</TableCell>
-      </TableRow>)}</TableBody>
-    </Table> : <p className="muted">작업 이력이 없습니다.</p>)}
-    {controls}
-  </>;
+  const history = useTenantHistory(profile, tenantId);
+  return <TenantHistory history={history} />;
 }
 
 function Representative({ profile, tenantId }: { profile: Profile; tenantId: string }) {
@@ -51,12 +35,14 @@ function Representative({ profile, tenantId }: { profile: Profile; tenantId: str
   return data.isIssued ? <Facts items={{ "대표 관리자": data.name, "로그인 ID": data.loginId }} /> : <p>대표 계정이 아직 발급되지 않았습니다.</p>;
 }
 
-function Details({ profile, tenantId, edit, issue, submitting, setSubmitting, active = true }: {
-  active?: boolean; submitting?: boolean; setSubmitting?: (busy: boolean) => void;
+function Details({ profile, tenantId, edit, issue, submitting, setSubmitting, active = true, listChanged }: {
+  active?: boolean; listChanged?: () => void; submitting?: boolean; setSubmitting: (busy: boolean) => void;
   profile: Profile; tenantId: string; edit?: (detail: TenantDetail) => void; issue?: (detail: TenantDetail) => void;
 }) {
+  const [tab, setTab] = useState<"overview" | "history" | "master" | "reservations">("overview");
+  const reservations = tab === "reservations";
   const { data, feedback, refresh } = useRead<TenantDetail>(profile, profile.tenantId ? "ownTenant" : "tenantDetail",
-    { params: { tenantId } }, false, active);
+    { params: { tenantId } }, false, active && !reservations);
   const [submitted, setSubmitted] = useState("");
   const [retry, setRetry] = useState<ActivationRetry>();
   useEffect(() => {
@@ -64,7 +50,20 @@ function Details({ profile, tenantId, edit, issue, submitting, setSubmitting, ac
     if (retry && data?.tenantId === retry.args.params.tenantId && data.pendingRequest &&
         uuid7.test(data.pendingRequest.requestId)) setRetry(undefined);
   }, [data, retry]);
-  const [tab, setTab] = useState<"overview" | "history" | "master">("overview");
+  const tabs = <div className="toolbar">
+    <button disabled={submitting} aria-pressed={tab === "overview"} onClick={() => {
+      if (tab !== "overview" && profile.tenantId) refresh();
+      setTab("overview");
+    }}>기본 정보</button>
+    <button disabled={submitting} aria-pressed={reservations} onClick={() => setTab("reservations")}>운영 예약</button>
+    <button disabled={submitting} aria-pressed={tab === "history"} onClick={() => setTab("history")}>작업 이력</button>
+    {!profile.tenantId && <button disabled={submitting} aria-pressed={tab === "master"} onClick={() => setTab("master")}>대표 계정</button>}
+    {!reservations && <button disabled={submitting} onClick={refresh}>새로고침</button>}
+  </div>;
+  if (reservations) return active && <div className="tenant-reservations">
+    {tabs}
+    <TenantReservations key={profile.context + ":" + tenantId} profile={profile} tenantId={tenantId} listChanged={listChanged} setSubmitting={setSubmitting} />
+  </div>;
   if (feedback) return feedback;
   if (!data || data.tenantId !== tenantId || !data.mapBounds || !data.flags || !Array.isArray(data.availableActions)) {
     return <div className="toolbar"><p role="alert">지자체 정보를 확인할 수 없습니다.</p><button onClick={refresh}>다시 조회</button></div>;
@@ -74,15 +73,7 @@ function Details({ profile, tenantId, edit, issue, submitting, setSubmitting, ac
   const flag = (name: string) => flags[name] === true ? "가능" : flags[name] === false ? "제한" : "미확인";
   return <>
     <h2>{data.tenantName} · {tenantId}</h2>
-    <div className="toolbar">
-      <button aria-pressed={tab === "overview"} onClick={() => {
-        if (tab !== "overview" && profile.tenantId) refresh();
-        setTab("overview");
-      }}>기본 정보</button>
-      <button disabled={submitting} aria-pressed={tab === "history"} onClick={() => setTab("history")}>작업 이력</button>
-      {!profile.tenantId && <button aria-pressed={tab === "master"} onClick={() => setTab("master")}>대표 계정</button>}
-      <button disabled={submitting} onClick={refresh}>새로고침</button>
-    </div>
+    {tabs}
     {tab === "history" ? <History profile={profile} tenantId={tenantId} />
       : tab === "master" ? <Representative profile={profile} tenantId={tenantId} /> : <>
         <Facts items={{ "공식 코드": data.officialCode, "등록 일시": date(data.registeredAt),
@@ -98,9 +89,8 @@ function Details({ profile, tenantId, edit, issue, submitting, setSubmitting, ac
         <Facts items={{ "자산 등록": flag("isAssetRegistrationAllowed"), "계정 관리": flag("isAccountManageAllowed"),
           "정책 저장": flag("isPolicySaveAllowed"), "대여": flag("isRentalAllowed"),
           "이용권 구매": flag("isPurchaseAllowed"), "지도 표시": flag("isMapVisible"), "선택 목록": flag("isSelectable") }} />
-        {setSubmitting && <ActivationTools profile={profile} detail={data} submitted={submitted} refresh={refresh} setSubmitting={setSubmitting}
+        {profile.tenantId && <ActivationTools profile={profile} detail={data} submitted={submitted} refresh={refresh} setSubmitting={setSubmitting}
           retry={retry} setRetry={setRetry} onSubmitted={id => { setSubmitted(id); refresh(); }} />}
-        <p className="muted mt-4">{unavailable}</p>
       </>}
     <div className="toolbar">
       {edit && allowed.edit && <button onClick={() => edit(data)}>정보 수정</button>}
@@ -246,7 +236,9 @@ function TenantForm({ profile, current, close, saved }: { profile: Profile; curr
 
 function TenantIndex({ profile, active }: { profile: Profile; active: boolean }) {
   const { data, feedback, refresh, search, controls } = usePages<Tenant>(profile, "tenantList", undefined, active);
+  const index = useRef<HTMLElement>(null);
   const [selected, select] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [edit, setEdit] = useState<TenantDetail | "new">();
   const [issue, setIssue] = useState<TenantDetail>();
   function close() {
@@ -256,7 +248,7 @@ function TenantIndex({ profile, active }: { profile: Profile; active: boolean })
   }
   return <>
     {active && edit && <TenantForm profile={profile} current={edit === "new" ? undefined : edit} close={close} saved={id => { select(id); refresh(); }} />}
-    <section className="panel">
+    <section className="panel" ref={index}>
       <div className="toolbar"><h2 className="mr-auto">참여 지자체 목록</h2>
         {profile.roleCode === "CENTRAL_MASTER" && <button className="primary" onClick={() => setEdit("new")}>지자체 등록</button>}
       </div>
@@ -281,15 +273,21 @@ function TenantIndex({ profile, active }: { profile: Profile; active: boolean })
           <TableHead>운영 상태</TableHead><TableHead>배포</TableHead><TableHead>대표 계정</TableHead><TableHead>요청 대기</TableHead>
         </TableRow></TableHeader>
         <TableBody>{data.map(row => <TableRow key={row.tenantId}>
-          <TableCell>{row.tenantId}</TableCell><TableCell><button onClick={() => select(row.tenantId)}>{row.tenantName}</button></TableCell>
+          <TableCell>{row.tenantId}</TableCell><TableCell><button data-tenant={row.tenantId} disabled={!validTenant(row.tenantId)} onClick={() => select(row.tenantId)}>{row.tenantName}</button></TableCell>
           <TableCell>{row.officialCode}</TableCell><TableCell><span className="state-tag" data-state={row.operationStatus}>{label(row.operationStatus)}</span></TableCell>
           <TableCell>{label(row.deploymentStatus)}</TableCell><TableCell>{label(row.masterIssuanceStatus)}</TableCell>
           <TableCell>{row.hasPendingRequest == null ? "미확인" : row.hasPendingRequest ? "있음" : "없음"}</TableCell>
         </TableRow>)}</TableBody>
       </Table> : <p className="muted">조건에 맞는 지자체가 없습니다.</p>)}
       {controls}
-      {active && selected && !edit && !issue && <Dialog title="참여 지자체 상세" onClose={() => select("")}>
-        <Details key={selected} profile={profile} tenantId={selected} edit={setEdit} issue={setIssue} />
+      {active && selected && !edit && !issue && <Dialog title="참여 지자체 상세" pending={submitting} onClose={() => {
+        select("");
+        // The list is refreshed under the modal after a reservation change.
+        requestAnimationFrame(() => (index.current?.querySelector<HTMLButtonElement>('button[data-tenant="' + selected + '"]')
+          ?? index.current?.querySelector<HTMLInputElement>('input[name="keyword"]'))?.focus({ preventScroll: true }));
+      }}>
+        <Details key={selected} profile={profile} tenantId={selected} edit={setEdit} issue={setIssue}
+          submitting={submitting} setSubmitting={setSubmitting} listChanged={refresh} />
       </Dialog>}
       {active && issue && <IssueMaster profile={profile} detail={issue} close={close} />}
     </section>

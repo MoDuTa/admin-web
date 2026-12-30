@@ -4,7 +4,7 @@ import type { Params } from "./commands";
 import type { Payload } from "./gateway";
 
 export class RequestError extends Error {
-  constructor(message: string, readonly code: string, readonly status: number) {
+  constructor(message: string, readonly code: string, readonly status: number, readonly earliestEffectiveAt?: string) {
     super(message);
   }
 }
@@ -59,7 +59,7 @@ async function post<T>(action: string, input: object, signal?: AbortSignal): Pro
         notifyTabs("logout", input.context);
       window.location.replace(result?.code === "GWY_AUTH_REQUIRED" ? "/login?notice=auth" : "/login?notice=expired");
     }
-    throw new RequestError(message + retry + ref, result?.code, response.status);
+    throw new RequestError(message + retry + ref, result?.code, response.status, result?.earliestEffectiveAt);
   }
   if (action === "ready" && (response.status !== 200 || result.ready !== true || result.code))
     throw new RequestError("준비 상태 응답을 확인할 수 없습니다.", "ADMIN_RESPONSE", response.status);

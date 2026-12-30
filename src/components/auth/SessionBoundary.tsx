@@ -49,6 +49,12 @@ export function SessionBoundary({ profile, children }: { profile: Profile; child
       if (content.current) content.current.hidden = true;
     }
     function leave() {
+      // Drop only this session's outstanding reservation checks, even if its panel was closed.
+      try {
+        for (const key of Object.keys(sessionStorage)) {
+          if (key.startsWith("tenant-reservation:" + profile.context + ":")) sessionStorage.removeItem(key);
+        }
+      } catch { /* Storage may be unavailable. */ }
       stopped = true;
       cover();
       setLeaving(true);

@@ -29,7 +29,7 @@ function Start({ profile }: { profile: Profile }) {
     <div className="panel">
       <h2>연동 대기 중</h2>
       <p className="muted">{profile.tenantId ? "AI 예측, 재배치 배정, 정비·입고, 결제, 정산·통계" :
-        profile.roleCode.startsWith("CENTRAL") ? "운영 중지·종료 예약, 마일리지 기준·예산, 전국 통계" :
+        profile.roleCode.startsWith("CENTRAL") ? "마일리지 기준·예산, 전국 통계" :
         "서비스 모니터링, 수동 점검 및 청구 처리"} 기능은 서버 연동 준비 중입니다.</p>
     </div>
   </>;

@@ -162,3 +162,136 @@ test("모의 Gateway에서 IP와 정규화한 ID별 6번째 로그인만 거부�
   await attempt("[2001:db8::1]", "test-other");
   await attempt("[2001:db8::2]", "test-admin");
 });
+
+const reservation = { method:"POST", path:"/central/tenant/tenants/007/pause-reservations" };
+
+test("예약 오류는 한국어로 변환하고 정상적인 409 최초 가능 시각만 전달", async t => {
+  setup(t);
+  const early = "2026-12-31T00:00:30.123456+09:00";
+  const secret = "server-only-diagnostic";
+  for (const [code, status, time, expose] of [
+    ["TNT_EFFECTIVE_AT_TOO_EARLY",409,early,true],
+    ["TNT_EFFECTIVE_AT_TOO_EARLY",409,"2026-02-30T22:00:00Z",false],
+    ["TNT_EFFECTIVE_AT_TOO_EARLY",409,{},false],
+    ["TNT_EFFECTIVE_AT_TOO_EARLY",400,early,false],
+    ["TNT_RESERVATION_ALREADY_DUE",409,early,false],
+    ["TNT_RESERVATION_CONFLICT",409,early,false],
+    ["TNT_VERSION_CONFLICT",409,early,false],
+    ["TNT_STATUS_NOT_ALLOWED",409,early,false],
+    ["TNT_TENANT_SCOPE_DENIED",403,early,false],
+    ["TNT_FORBIDDEN",403,early,false],
+    ["TNT_INVALID_INPUT",400,early,false],
+    ["TNT_DOCUMENT_REQUIRED",400,early,false],
+    ["TNT_CONFIRM_TEXT_MISMATCH",400,early,false],
+    ["TNT_UNKNOWN",409,early,false],
+  ]) {
+    globalThis.fetch.mock.mockImplementation(async () => Response.json({
+      code, message:secret, details:{earliestEffectiveAt:time,diagnostic:secret},
+    }, {status}));
+    await assert.rejects(gateway(reservation),error=>{
+      assert.equal(error.code,code);
+      assert.equal(error.status,status);
+      assert.match(error.message,/[가-힣]/);
+      assert.ok(!error.message.includes(secret) && !JSON.stringify(error).includes(secret));
+      assert.equal(error.earliestEffectiveAt,expose?early:undefined);
+      return true;
+    });
+  }
+});
+
+test("운영 상세·이력은 200만 허용하고 예약 판단용 시계는 서버에서 기록", async t => {
+  setup(t);
+  const detail = {method:"GET",path:"/admin/tenant/tenants/007"};
+  const history = {method:"GET",path:detail.path+"/operation-histories?size=10"};
+  const start = Date.now();
+  globalThis.fetch.mock.mockImplementation(async () => Response.json({data:{},readAt:1}));
+  const result = await gateway(detail);
+  assert.ok(start<=result.readAt && result.readAt<=Date.now());
+  for (const spec of [detail,history]) {
+    globalThis.fetch.mock.mockImplementation(async () => Response.json({data:{}},{status:202}));
+    await assert.rejects(gateway(spec),{status:502,code:"ADMIN_RESPONSE"});
+    globalThis.fetch.mock.mockImplementation(async () =>
+      Response.json({code:"TNT_UNKNOWN",message:"internal diagnostic"},{status:403}));
+    await assert.rejects(gateway(spec), e=>e.status===403 && !e.message.includes("diagnostic"));
+  }
+});
+
+function tenantFailure(code = "TNT_INVALID_INPUT", status = 400) {
+  return Response.json({ code, message:"내부 진단 정보", requestId:"test-request",
+    details:{earliestEffectiveAt:"2026-12-31T00:00:30+09:00"} }, {status});
+}
+
+for (const [scope, api] of [["admin","03"], ["central","16"]]) {
+  test("API-TNT-" + api + " 커서 오류는 예약 변경 대신 이력 첫 페이지 재조회를 안내한다", async t => {
+    setup(t);
+    const path = "/" + scope + "/tenant/tenants/007/operation-histories";
+    globalThis.fetch.mock.mockImplementation(async () => tenantFailure());
+    for (const query of ["", "?size=10&cursor=expired"]) {
+      await assert.rejects(gateway({method:"GET",path:path + query}), {
+        code:"TNT_INVALID_INPUT",status:400,requestId:"test-request",earliestEffectiveAt:undefined,
+        message:"작업 이력 조회 조건을 확인하고 첫 페이지부터 다시 조회해 주세요.",
+      });
+    }
+  });
+}
+
+test("API-TNT-02·15 상세 번호 오류는 조회 대상과 최신 정보 확인을 안내한다", async t => {
+  setup(t);
+  globalThis.fetch.mock.mockImplementation(async () => tenantFailure());
+  for (const scope of ["admin","central"]) {
+    await assert.rejects(gateway({method:"GET",path:"/" + scope + "/tenant/tenants/007"}), {
+      code:"TNT_INVALID_INPUT",status:400,message:"조회할 지자체 번호를 확인하고 최신 정보를 다시 조회해 주세요.",
+    });
+  }
+});
+
+test("지자체 상세·이력 조회 권한과 대상 오류에 변경 전용 안내나 내부 문구를 노출하지 않는다", async t => {
+  setup(t);
+  for (const [code,status,hint] of [
+    ["TNT_FORBIDDEN",403,/조회할 권한/],
+    ["TNT_TENANT_SCOPE_DENIED",403,/소속 지자체/],
+    ["TNT_TENANT_NOT_FOUND",404,/지자체.*다시 조회/],
+    ["TNT_DOCUMENT_REQUIRED",400,/입력값/],
+    ["GWY_FORBIDDEN",403,/접근 권한/],
+    ["GWY_TENANT_NOT_FOUND",404,/해당 지자체를 찾을 수 없습니다/],
+  ]) {
+    globalThis.fetch.mock.mockImplementation(async () => tenantFailure(code,status));
+    for (const suffix of ["", "/operation-histories?size=10"]) {
+      await assert.rejects(gateway({method:"GET",path:"/admin/tenant/tenants/007" + suffix}),error=>{
+        assert.equal(error.code,code);
+        assert.equal(error.status,status);
+        assert.match(error.message,hint);
+        assert.doesNotMatch(error.message,/변경|예약|사유|적용 시각|공문|내부 진단/);
+        return true;
+      });
+    }
+  }
+});
+
+test("예약 9개 명령의 입력 오류는 등록·교체·취소별로 실제 전송한 필드를 안내한다", async t => {
+  setup(t);
+  globalThis.fetch.mock.mockImplementation(async () => tenantFailure());
+  for (const [scope,kind] of [["admin","pause"],["central","pause"],["central","end"]]) {
+    const base = "/" + scope + "/tenant/tenants/007/" + kind + "-reservations";
+    for (const [suffix,message] of [
+      ["","예약 사유와 적용 시각 등 입력 내용을 확인해 주세요."],
+      ["/12/replacements","교체할 예약과 새 적용 시각, 교체 사유를 확인해 주세요."],
+      ["/12/cancellations","취소할 예약과 취소 사유를 확인해 주세요."],
+    ]) {
+      await assert.rejects(gateway({method:"POST",path:base + suffix}),{message,code:"TNT_INVALID_INPUT",status:400});
+    }
+  }
+});
+
+test("기존 지자체 정보 수정·등록·활성화와 다른 업무의 오류 안내를 유지한다", async t => {
+  setup(t);
+  const message = "기존 업무 안내";
+  globalThis.fetch.mock.mockImplementation(async () => Response.json({code:"TNT_INVALID_INPUT",message},{status:400}));
+  for (const [method,path] of [
+    ["PATCH","/central/tenant/tenants/007"], ["POST","/central/tenant/tenants"],
+    ["POST","/admin/tenant/tenants/007/activation-requests"], ["GET","/central/tenant/tenants?size=10"],
+    ["GET","/admin/station/stations?size=5"],
+  ]) {
+    await assert.rejects(gateway({method,path}),{message,code:"TNT_INVALID_INPUT",status:400});
+  }
+});

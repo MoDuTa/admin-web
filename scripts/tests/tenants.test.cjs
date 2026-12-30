@@ -76,13 +76,18 @@ const query = {status:"PENDING", requestType:"RESUME", size:20, cursor:"a/b+c"};
 const row = {requestId:id, tenantId:"007", tenantName:"가람시", requestType:"ACTIVATE",
   status:"PENDING", reason:"운영 시작", submittedAt:"2026-12-28T12:00:00+09:00"};
 
-test("Tenant 18개 명령은 Gateway 구역·역할을 구분하고 예약용 미구현 경로는 등록하지 않는다", () => {
-  assert.equal(Object.keys(tenantCommands).length, 18);
+test("Tenant 기존 18개와 예약 9개 명령은 Gateway 구역·역할 및 변경 경로를 구분한다", () => {
+  assert.equal(Object.keys(tenantCommands).length, 27);
+  assert.equal(Object.values(tenantCommands).filter(cmd => !cmd.path.includes("-reservations")).length, 18);
   for (const command of Object.values(tenantCommands)) {
     const own = command.path.startsWith("/admin/tenant/");
     const central = command.path.startsWith("/central/tenant/");
     assert.equal(Number(own) + Number(central), 1);
-    assert.doesNotMatch(command.path, /reservations/);
+    if (command.path.includes("reservations")) {
+      assert.match(command.path, /\/(?:pause|end)-reservations(?:\/:reservationNo\/(?:replacements|cancellations))?$/);
+      assert.equal(command.method, "POST");
+      if (own) assert.match(command.path, /\/pause-reservations/);
+    }
     const prefix = own ? "TENANT" : "CENTRAL";
     const roles = [prefix + "_MASTER", ...(command.method === "GET" ? [prefix + "_GENERAL"] : [])];
     assert.deepEqual(command.roles, roles);

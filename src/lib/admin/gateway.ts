@@ -1,3 +1,4 @@
+import { validReservationTime } from "./tenant-reservations";
 import { regionMessage } from "./region";
 import { object, validTenant } from "./access";
 
@@ -39,9 +40,37 @@ const messages: Record<string, string> = {
   ADMIN_CONTEXT: "로그인 정보가 변경됐습니다. 다시 접속해 주세요.",
 };
 
+const reservationErrors: Record<string, string> = {
+  TNT_DOCUMENT_REQUIRED: "공문 문서번호와 접수일을 입력해 주세요.",
+  TNT_CONFIRM_TEXT_MISMATCH: "확인 문구에 대상 지자체 번호를 정확히 입력해 주세요.",
+  TNT_EFFECTIVE_AT_TOO_EARLY: "적용 시각이 너무 이릅니다. 시각을 다시 지정해 주세요.",
+  TNT_RESERVATION_CONFLICT: "유효한 예약이 이미 있거나 대상 예약이 변경됐습니다.",
+  TNT_RESERVATION_ALREADY_DUE: "적용 예정 시각이 지났습니다. 최신 운영 상태를 확인해 주세요.",
+  TNT_VERSION_CONFLICT: "다른 관리자가 먼저 변경했거나 지자체 정보가 갱신됐습니다.",
+  TNT_STATUS_NOT_ALLOWED: "현재 운영 상태에서는 이 작업을 할 수 없습니다.",
+  TNT_TENANT_SCOPE_DENIED: "소속 지자체의 운영 정보만 확인할 수 있습니다.",
+  TNT_FORBIDDEN: "이 지자체의 예약을 변경할 권한이 없습니다.",
+};
+
+function tenantReadError(code: string, history: boolean) {
+  if (code === "TNT_INVALID_INPUT") return history
+    ? "작업 이력 조회 조건을 확인하고 첫 페이지부터 다시 조회해 주세요."
+    : "조회할 지자체 번호를 확인하고 최신 정보를 다시 조회해 주세요.";
+  if (code === "TNT_TENANT_SCOPE_DENIED") return "소속 지자체의 운영 정보만 조회할 수 있습니다.";
+  if (code === "TNT_FORBIDDEN") return "이 지자체의 운영 정보를 조회할 권한이 없습니다.";
+  if (code === "TNT_TENANT_NOT_FOUND") return "지자체를 찾을 수 없습니다. 대상을 확인하고 다시 조회해 주세요.";
+}
+
+function reservationError(code: string, path: string) {
+  if (code !== "TNT_INVALID_INPUT") return Object.hasOwn(reservationErrors, code) ? reservationErrors[code] : undefined;
+  if (path.endsWith("/cancellations")) return "취소할 예약과 취소 사유를 확인해 주세요.";
+  if (path.endsWith("/replacements")) return "교체할 예약과 새 적용 시각, 교체 사유를 확인해 주세요.";
+  return "예약 사유와 적용 시각 등 입력 내용을 확인해 주세요.";
+}
+
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, detail?: string,
-              readonly requestId?: string, readonly retryAfter?: number) {
+              readonly requestId?: string, readonly retryAfter?: number, readonly earliestEffectiveAt?: string) {
     super(messages[code] ?? detail ?? ({
       400: "입력값을 확인해 주세요.", 401: "다시 로그인해 주세요.",
       403: "이 작업을 수행할 권한이 없습니다.", 404: "대상을 찾을 수 없습니다.",
@@ -139,6 +168,9 @@ export async function gateway(spec: RequestSpec, token?: string, timeoutMs = GAT
     const raw = await response.text();
     let result: unknown;
     try { result = JSON.parse(raw); } catch { if (response.ok) malformed(); }
+    const route = path.split("?")[0];
+    const detailRead = method === "GET" && /^\/(?:admin|central)\/tenant\/tenants\/\d{3}$/.test(route);
+    const historyRead = method === "GET" && /^\/(?:admin|central)\/tenant\/tenants\/\d{3}\/operation-histories$/.test(route);
     if (!response.ok) {
       const err = object(result) ? result : {};
       const code = typeof err.code === "string" && /^[A-Z0-9_]{2,80}$/.test(err.code) ? err.code : "ADMIN_HTTP";
@@ -147,10 +179,19 @@ export async function gateway(spec: RequestSpec, token?: string, timeoutMs = GAT
       const id = typeof err.requestId === "string" && /^[\w-]{1,80}$/.test(err.requestId) ? err.requestId : undefined;
       const retry = Number(response.headers.get("Retry-After"));
       const regional = regionMessage(response.status, code, !!tenantId && path.startsWith("/central/"));
-      throw new ApiError(response.status, code, regional ?? detail, id, Number.isSafeInteger(retry) && retry > 0 ? retry : undefined);
+      const reservation = method === "POST" &&
+        /^\/(?:admin|central)\/tenant\/tenants\/\d{3}\/(?:pause|end)-reservations(?:\/|$)/.test(route);
+      const earliest = reservation && code === "TNT_EFFECTIVE_AT_TOO_EARLY" && response.status === 409 &&
+        object(err.details) && validReservationTime(err.details.earliestEffectiveAt) ? err.details.earliestEffectiveAt : undefined;
+      const safeMessage = detailRead || historyRead ? tenantReadError(code, historyRead)
+        : reservation ? reservationError(code, route) : detail;
+      throw new ApiError(response.status, code, regional ?? safeMessage, id,
+        Number.isSafeInteger(retry) && retry > 0 ? retry : undefined, earliest);
     }
     if (!object(result) || !Object.hasOwn(result, "data") || result.code) malformed();
-    return { ...result, data: result.data, httpStatus: response.status };
+    if ((detailRead || historyRead) && response.status !== 200) malformed();
+    // Use server time for the UI countdown boundary. Only Tenant determines actual application.
+    return { ...result, data: result.data, httpStatus: response.status, ...(detailRead && { readAt: Date.now() }) };
   } catch (error) {
     if (error instanceof ApiError) throw error;
     throw signal.aborted ? new ApiError(504, "ADMIN_TIMEOUT") : new ApiError(502, "ADMIN_NETWORK");
