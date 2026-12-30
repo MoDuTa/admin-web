@@ -40,6 +40,14 @@ const messages: Record<string, string> = {
   ADMIN_CONTEXT: "로그인 정보가 변경됐습니다. 다시 접속해 주세요.",
 };
 
+function paymentError(code: string) {
+  switch (code) {
+    case "PAY_PERIOD_INVALID": return "시작일과 종료일을 포함해 조회 기간을 12개월 이내로 설정해 주세요.";
+    case "PAY_INVALID_INPUT": return "거래 내역의 조회 조건을 확인해 주세요.";
+    case "PAY_CURSOR_INVALID": return "거래 내역의 페이지 정보가 유효하지 않습니다. 첫 페이지부터 다시 조회해 주세요.";
+  }
+}
+
 const mileageErrors: Record<string, string> = {
   MIL_PERIOD_INVALID: "같은 회계연도 안에서 시작 연월과 종료 연월을 확인해 주세요.",
   MIL_RULE_RANGE_INVALID: "지급 기준과 한도 순서 및 허용 범위를 확인해 주세요.",
@@ -204,6 +212,7 @@ export async function gateway(spec: RequestSpec, token?: string, timeoutMs = GAT
       const earliest = reservation && code === "TNT_EFFECTIVE_AT_TOO_EARLY" && response.status === 409 &&
         object(err.details) && validReservationTime(err.details.earliestEffectiveAt) ? err.details.earliestEffectiveAt : undefined;
       const safeMessage = route.startsWith("/central/mileage/") ? mileageError(code, method === "GET")
+        : route.startsWith("/admin/payment/") ? paymentError(code)
         : detailRead || historyRead ? tenantReadError(code, historyRead)
         : reservation ? reservationError(code, route) : detail;
       throw new ApiError(response.status, code, regional ?? safeMessage, id,
