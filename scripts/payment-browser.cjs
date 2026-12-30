@@ -8,6 +8,7 @@ const { readyForNavigation } = require("./mileage-browser.cjs");
 const route = "/seoul/transactions";
 const statuses = ["SUCCEEDED", "PENDING", "APPROVING", "FAILED", "CANCELED", "EXPIRED"];
 const id = (tenant, type, index = 0) => "019adc55-9131-7542-8901-" + tenant + type + String(index).padStart(8, "0");
+const memberId = (tenant, index) => index === 0 ? tenant.padStart(40,"X") : id(tenant,4,index);
 const cursor = kind => kind + "-next_10";
 const button = (scope, name) => scope.getByRole("button", {name, exact:true});
 const click = (scope, name) => button(scope, name).click();
@@ -28,7 +29,7 @@ function records(kind, tenant, to) {
         mileageRestoreAmount:3400-card, status, acceptedAt:timestamp, completedAt:status==="COMPLETED" ? timestamp : null};
     }
     const status = statuses[i % statuses.length];
-    return {...common, userId:id(tenant,4,i), sourceType:i%2 ? "ARREARS_PAYMENT" : "PASS_PURCHASE",
+    return {...common, userId:memberId(tenant,i), sourceType:i%2 ? "ARREARS_PAYMENT" : "PASS_PURCHASE",
       itemType:i%2 ? "ARREARS" : "PASS", itemCount:i%2 ? 2 : 1, cardAmount:card, mileageAmount:3400-card,
       status, createdAt:timestamp, closedAt:["PENDING","APPROVING"].includes(status) ? null : timestamp};
   });
@@ -150,16 +151,57 @@ async function details(page, refund) {
     await click(modal,label+" 복사");
     await page.waitForFunction(expected=>window.copiedId===expected,value);
   }
+  const member = button(modal,"회원 번호 복사");
+  const notice = modal.locator("dd").filter({has:button(page,"회원 번호 복사")}).locator('[aria-live="polite"]');
+  if (!refund) {
+    assert.ok(await member.isVisible());
+    assert.ok(text.includes(memberId(state.tenant,0)));
+    assert.ok(await member.evaluate(node=>node.parentElement.scrollWidth<=node.parentElement.clientWidth+1));
+    await page.keyboard.press("Tab");
+    assert.ok(await member.evaluate(node=>document.activeElement===node));
+    await page.keyboard.press("Enter");
+    await notice.filter({hasText:"복사했습니다."}).waitFor();
+    assert.equal(await page.evaluate(()=>window.copiedId),memberId(state.tenant,0));
+  }
   await capture(page,refund ? "refund-detail" : "payment-detail");
   await page.evaluate(()=>{ window.denyCopy = true; });
   await click(modal,copies[0][0]+" 복사");
   await modal.getByText(/번호를 직접 선택해 주세요/).waitFor();
+  if (!refund) {
+    await member.click();
+    await notice.filter({hasText:"복사할 수 없습니다. 번호를 직접 선택해 주세요."}).waitFor();
+  }
   await page.evaluate(()=>{ window.denyCopy = false; });
   await page.keyboard.press("Escape");
   await modal.waitFor({state:"hidden"});
   assert.ok(await trigger.evaluate(node=>document.activeElement===node));
   assert.equal(await overflow(),previous);
+  if (!refund) {
+    await click(rows(page).nth(1),"상세 보기");
+    await modal.waitFor();
+    assert.ok((await modal.innerText()).includes(memberId(state.tenant,1)));
+    assert.equal(await notice.textContent(),"");
+    await member.click();
+    await notice.filter({hasText:"복사했습니다."}).waitFor();
+    assert.equal(await page.evaluate(()=>window.copiedId),memberId(state.tenant,1));
+    await page.keyboard.press("Escape");
+    await modal.waitFor({state:"hidden"});
+    console.log("PASS payment / full member ID, keyboard, copy denied and fresh detail at "+page.viewportSize().width+"px");
+  }
   assert.equal(state.calls.length,before);
+}
+
+async function unavailable(page, kind, period) {
+  const before = state.calls.length;
+  const alert = page.getByRole("tabpanel").getByRole("alert");
+  const text = "결제 서비스를 일시적으로 이용할 수 없습니다. 잠시 후 다시 시도해 주세요.";
+  await read(page,kind,()=>click(page,"조회"),period,{status:503,code:"PAY_SERVICE_UNAVAILABLE",text});
+  assert.equal(await alert.innerText(),text);
+  assert.equal(state.calls.length,before+1);
+  await read(page,kind,()=>click(page,"다시 시도"),period);
+  assert.equal(await alert.count(),0);
+  assert.ok((await rows(page).first().innerText()).includes(id(state.tenant,kind==="payments" ? 1 : 2)));
+  console.log("PASS payment / "+kind+" service unavailable, one request and manual retry");
 }
 
 async function filters(page, period) {
@@ -296,6 +338,7 @@ async function checkPayment({browser,origin,errors,watchPage,workspaceLogin}) {
     assert.ok(await activeTab.evaluate(node=>document.activeElement===node));
     await details(page,false);
     console.log("PASS payment / master, latest first, composite card and points, mock flag, keyboard details and copy");
+    await unavailable(page,"payments",period);
     await filters(page,period);
     await switchWhileLoading(page,longer);
     await capture(page,"refunds");
@@ -304,6 +347,7 @@ async function checkPayment({browser,origin,errors,watchPage,workspaceLogin}) {
     assert.ok((await first.innerText()).includes(id("007",2,10)));
     await read(page,"refunds",()=>click(page,"이전"),longer);
     console.log("PASS payment / refund amount, restored points, nullable completion, original IDs and separate cursor");
+    await unavailable(page,"refunds",longer);
     await faults(page,longer);
     await click(page,"로그아웃");
     await page.getByLabel("관리자 ID").waitFor();

@@ -358,6 +358,38 @@ test("Payment 거래 조회 오류는 입력과 커서 안내만 노출하고 Ga
   }
 });
 
+test("결제·환불 목록의 503 PAY_SERVICE_UNAVAILABLE은 자동 재시도 없이 재시도를 안내한다", async t => {
+  setup(t);
+  const code = "PAY_SERVICE_UNAVAILABLE";
+  globalThis.fetch.mock.mockImplementation(async () =>
+    Response.json({ code, message: "internal detail", requestId: "test-request" }, { status: 503 }));
+  for (const list of ["payments", "refunds"]) {
+    const path = "/admin/payment/" + list + "?from=2028-02-29&to=2028-03-01";
+    await assert.rejects(gateway({ method: "GET", path }), {
+      status: 503, code, requestId: "test-request",
+      message: "결제 서비스를 일시적으로 이용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+    });
+  }
+  assert.equal(globalThis.fetch.mock.callCount(), 2);
+});
+
+test("Payment 장애 안내가 다른 서비스나 다른 상태·오류 코드의 기존 안내를 덮어쓰지 않는다", async t => {
+  setup(t);
+  const fallback = "요청을 처리할 수 없습니다. 처리 결과를 확인해 주세요.";
+  const common = "일시적으로 업무 서비스에 연결할 수 없습니다. 잠시 후 다시 확인해 주세요.";
+  const payment = "/admin/payment/payments";
+  for (const [path, status, code, message] of [
+    [read.path, 503, "GWY_UPSTREAM_UNAVAILABLE", common],
+    [read.path, 503, "PAY_SERVICE_UNAVAILABLE", fallback],
+    [payment, 503, "GWY_UPSTREAM_UNAVAILABLE", common],
+    [payment, 503, "PAY_UNKNOWN", fallback],
+    [payment, 500, "PAY_SERVICE_UNAVAILABLE", fallback],
+  ]) {
+    globalThis.fetch.mock.mockImplementation(async () => Response.json({ code, message: "internal detail" }, { status }));
+    await assert.rejects(gateway({ method: "GET", path }), { status, code, message });
+  }
+});
+
 test("지자체 거래 내역은 중앙 Gateway에서 소속을 판정하고 등록한 두 조회 경로로만 전송한다", async t => {
   const { registry } = require("../../src/lib/admin/registry.ts");
   const { requestFor } = require("../../src/lib/admin/commands.ts");
