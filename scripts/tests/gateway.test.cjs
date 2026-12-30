@@ -162,3 +162,56 @@ test("모의 Gateway에서 IP와 정규화한 ID별 6번째 로그인만 거부�
   await attempt("[2001:db8::1]", "test-other");
   await attempt("[2001:db8::2]", "test-admin");
 });
+
+const reservation = { method:"POST", path:"/central/tenant/tenants/007/pause-reservations" };
+
+test("예약 오류는 한국어로 변환하고 정상적인 409 최초 가능 시각만 전달", async t => {
+  setup(t);
+  const early = "2026-12-31T00:00:30.123456+09:00";
+  const secret = "server-only-diagnostic";
+  for (const [code, status, time, expose] of [
+    ["TNT_EFFECTIVE_AT_TOO_EARLY",409,early,true],
+    ["TNT_EFFECTIVE_AT_TOO_EARLY",409,"2026-02-30T22:00:00Z",false],
+    ["TNT_EFFECTIVE_AT_TOO_EARLY",409,{},false],
+    ["TNT_EFFECTIVE_AT_TOO_EARLY",400,early,false],
+    ["TNT_RESERVATION_ALREADY_DUE",409,early,false],
+    ["TNT_RESERVATION_CONFLICT",409,early,false],
+    ["TNT_VERSION_CONFLICT",409,early,false],
+    ["TNT_STATUS_NOT_ALLOWED",409,early,false],
+    ["TNT_TENANT_SCOPE_DENIED",403,early,false],
+    ["TNT_FORBIDDEN",403,early,false],
+    ["TNT_INVALID_INPUT",400,early,false],
+    ["TNT_DOCUMENT_REQUIRED",400,early,false],
+    ["TNT_CONFIRM_TEXT_MISMATCH",400,early,false],
+    ["TNT_UNKNOWN",409,early,false],
+  ]) {
+    globalThis.fetch.mock.mockImplementation(async () => Response.json({
+      code, message:secret, details:{earliestEffectiveAt:time,diagnostic:secret},
+    }, {status}));
+    await assert.rejects(gateway(reservation),error=>{
+      assert.equal(error.code,code);
+      assert.equal(error.status,status);
+      assert.match(error.message,/[가-힣]/);
+      assert.ok(!error.message.includes(secret) && !JSON.stringify(error).includes(secret));
+      assert.equal(error.earliestEffectiveAt,expose?early:undefined);
+      return true;
+    });
+  }
+});
+
+test("운영 상세·이력은 200만 허용하고 예약 판단용 시계는 서버에서 기록", async t => {
+  setup(t);
+  const detail = {method:"GET",path:"/admin/tenant/tenants/007"};
+  const history = {method:"GET",path:detail.path+"/operation-histories?size=10"};
+  const start = Date.now();
+  globalThis.fetch.mock.mockImplementation(async () => Response.json({data:{},readAt:1}));
+  const result = await gateway(detail);
+  assert.ok(start<=result.readAt && result.readAt<=Date.now());
+  for (const spec of [detail,history]) {
+    globalThis.fetch.mock.mockImplementation(async () => Response.json({data:{}},{status:202}));
+    await assert.rejects(gateway(spec),{status:502,code:"ADMIN_RESPONSE"});
+    globalThis.fetch.mock.mockImplementation(async () =>
+      Response.json({code:"TNT_UNKNOWN",message:"internal diagnostic"},{status:403}));
+    await assert.rejects(gateway(spec), e=>e.status===403 && !e.message.includes("diagnostic"));
+  }
+});

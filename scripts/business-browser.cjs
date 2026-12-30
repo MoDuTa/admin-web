@@ -6,6 +6,7 @@ const { handlePrice, checkPrice } = require("./price-browser.cjs");
 const { handleTarget, checkTarget } = require("./target-browser.cjs");
 const { handleIndependent, checkIndependent } = require("./independent-browser.cjs");
 const { handleTenant, checkTenants } = require("./tenant-browser.cjs");
+const { handleReservations, checkReservations } = require("./tenant-reservations-browser.cjs");
 
 const stamp = "2026-12-23T00:00:00Z";
 const id = n => "019adc55-9131-7542-8901-" + String(n).padStart(12, "0");
@@ -243,7 +244,8 @@ async function handleBusiness(args) {
   assert.ok(!actor.ended);
   assert.equal(req.headers.cookie, undefined);
   assert.equal(req.headers["x-tenant-id"], undefined);
-  const accepted = await handleIndependent(args) || await handleTarget(args) || await handlePrice(args) || await handleTenant(args) || await handleAccounts(args) || handlePolicy(args);
+  const accepted = await handleIndependent(args) || await handleTarget(args) || await handlePrice(args) ||
+    handleReservations(args) || await handleTenant(args) || await handleAccounts(args) || handlePolicy(args);
   assert.ok(accepted, "Unexpected business request " + req.method + " " + url.pathname);
   return true;
 }
@@ -588,7 +590,10 @@ async function checkBusiness(options) {
         assert.match(response.headers()["cache-control"],/no-store/);
         assert.ok(!("data" in await response.json()));
       }
+      if (role !== "TENANT_MASTER") await run({command:"ownSchedulePause"},403);
+      if (role !== "CENTRAL_MASTER") await run({command:"tenantScheduleEnd"},403);
       if (name === "town") {
+        await run({command:"ownSchedulePause",params:{tenantId:"008"},body:{reason:"타 관할",expectedVersion:1}},403);
         await checkStaff(page,run);
         await checkDocument(page,"policy");
         await checkDocument(page,"product");
@@ -631,6 +636,7 @@ async function checkBusiness(options) {
   await checkTarget(options);
   await checkIndependent(options);
   await checkTenants(options);
+  await checkReservations(options);
   console.log("PASS seven business roles / restricted writes / mobile and desktop");
 }
 
