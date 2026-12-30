@@ -5,11 +5,11 @@ import { object, validTenant, type Profile } from "@/lib/admin/access";
 import { call } from "@/lib/admin/client";
 import { statuses, type Tenant } from "@/lib/admin/tenants";
 import {
-  exhaustion, kstMonth, points, validBudgetQuery, validBudgetRequest,
+  exhaustion, isDeficit, kstMonth, points, validBudgetQuery, validBudgetRequest,
   type BudgetMonth, type BudgetOverview, type BudgetQuery, type BudgetRequest, type BudgetTarget, type TenantBudget,
 } from "@/lib/admin/mileage-budget";
 import { date, useRead } from "./AccountParts";
-import { BudgetCheck, BudgetEditor } from "./BudgetEditor";
+import { BalanceWarning, BudgetCheck, BudgetEditor } from "./BudgetEditor";
 
 type Directory = Map<string, Pick<Tenant, "tenantName" | "operationStatus">>;
 
@@ -224,7 +224,7 @@ export function MileageBudget({ profile, currentMonth }: { profile: Profile; cur
       <p>{"tenantId" in pending.body ? pending.body.targetMonth + " · 지자체 " + pending.body.tenantId :
         pending.body.fiscalYear + "년 총예산"}의 반영 여부를 확인해 주세요.</p>
       {checking && data ? <>
-        <BudgetCheck request={pending} data={data}/>
+        <BudgetCheck request={pending} data={data} failed={readFailed}/>
         <button onClick={() => remember()}>확인 종료</button>
       </> : <button onClick={() => {
         const body = pending.body;
@@ -241,9 +241,12 @@ export function MileageBudget({ profile, currentMonth }: { profile: Profile; cur
       <div className="mileage-stats">
         <div><span>연간 총예산</span><strong>{points(annual.totalBudget)}</strong></div>
         <div><span>회계연도 남은 예산</span><strong>{points(annual.remainingBudget)}</strong></div>
-        <div><span>미배정 남은 예산</span><strong>{points(annual.unallocatedRemaining, "미제공")}</strong></div>
+        <div><span>미배정 남은 예산</span>
+          <strong className={isDeficit(annual.unallocatedRemaining) ? "text-red-800" : undefined}>
+            {points(annual.unallocatedRemaining, "미제공")}</strong></div>
         <div><span>적립분 소멸 총액</span><strong>{points(annual.expiredEarnedTotal)}</strong></div>
       </div>
+      <BalanceWarning value={annual.unallocatedRemaining}/>
       <p className="muted">연간 잔액은 총예산에서 연간 지급액을 빼고 소멸액을 더한 금액입니다. 미배정 잔액은 올해 추가 배정할 수 있는 금액입니다.</p>
       <p className="muted">최초 등록 {date(annual.registeredAt)} · 최종 변경 {date(annual.changedAt)} · 조회 기간 {query.fromMonth} ~ {query.toMonth}</p>
       <Nationwide months={data.months}/>
@@ -252,7 +255,7 @@ export function MileageBudget({ profile, currentMonth }: { profile: Profile; cur
     {target && <BudgetEditor profile={profile} target={target} name={directory?.get(target.tenantId ?? "")?.tenantName}
       ended={directory?.get(target.tenantId ?? "")?.operationStatus === "ENDED"}
       onEnded={id => setEnded(previous => new Set(previous).add(id))}
-      now={clock ?? Date.now} data={data} feedback={feedback} remember={remember} refresh={refresh}
+      now={clock ?? Date.now} data={data} failed={readFailed} feedback={feedback} remember={remember} refresh={refresh}
       close={message => {
         setTarget(undefined);
         if (message) { setMessage(message); refresh(); }

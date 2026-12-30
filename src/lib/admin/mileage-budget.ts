@@ -52,15 +52,23 @@ export function validBudgetQuery(input: unknown): input is BudgetQuery {
 
 // The DTO uses decimal strings for Java long values. Keep BigInt local to comparisons and formatting.
 const maxAmount = BigInt("9223372036854775807");
-const minUsage = BigInt("-9223372036854775808");
+const minAmount = BigInt("-9223372036854775808");
 export function validAmount(value: unknown): value is string {
   return typeof value === "string" && /^\d{1,19}$/.test(value) && BigInt(value) <= maxAmount;
 }
 
 const amount = (value: unknown): value is string => validAmount(value) && String(BigInt(value)) === value;
 const nullableAmount = (value: unknown): value is string | null => value === null || amount(value);
+// Only refund-adjusted usage and the computed unallocated balance can have a sign.
+const signedAmount = (value: unknown): value is string => amount(value) ||
+  (typeof value === "string" && /^-[1-9]\d{0,18}$/.test(value) && BigInt(value) >= minAmount);
+const nullableBalance = (value: unknown): value is string | null => value === null || signedAmount(value);
 const validReason = (value: unknown) => value == null ||
   (typeof value === "string" && !value.includes("\0") && value.trim().length <= 300);
+
+export function isDeficit(value: string | null): boolean {
+  return value !== null && BigInt(value) < BigInt(0);
+}
 
 export function points(value: string | null, empty = "미등록") {
   return value === null ? empty : BigInt(value).toLocaleString("ko-KR") + "P";
@@ -116,14 +124,12 @@ function validAnnual(row: unknown, year: number): row is AnnualBudget {
   if (!object(row) || row.fiscalYear !== year || !amount(row.expiredEarnedTotal)) return false;
   if (row.totalBudget === null) return row.remainingBudget === null && row.unallocatedRemaining === null &&
     row.registeredAt === null && row.changedAt === null;
-  return amount(row.totalBudget) && amount(row.remainingBudget) && nullableAmount(row.unallocatedRemaining) &&
+  return amount(row.totalBudget) && amount(row.remainingBudget) && nullableBalance(row.unallocatedRemaining) &&
     validReservationTime(row.registeredAt) && (row.changedAt === null || validReservationTime(row.changedAt));
 }
 
 function totals(row: Record<string, unknown>): row is Record<string, unknown> & Totals {
-  const used = row.usedTotal;
-  return amount(row.paidTotal) && amount(row.potentialTotal) &&
-    (amount(used) || (typeof used === "string" && /^-[1-9]\d{0,18}$/.test(used) && BigInt(used) >= minUsage));
+  return amount(row.paidTotal) && amount(row.potentialTotal) && signedAmount(row.usedTotal);
 }
 
 function validRow(row: unknown, tenantId?: string): row is TenantBudget {
@@ -176,7 +182,8 @@ export function budgetRequest(target: BudgetTarget, value: string, reason: strin
       throw new Error("올해부터 2999년까지의 총예산만 등록하거나 변경할 수 있습니다.");
     if (totalBudget === String(next)) throw new Error("기존 총예산과 같은 금액입니다.");
     if (totalBudget !== null && unallocatedRemaining !== null && BigInt(totalBudget) - next > BigInt(unallocatedRemaining))
-      throw new Error("감액 규모가 미배정 남은 예산을 초과합니다.");
+      throw new Error(isDeficit(unallocatedRemaining)
+        ? "미배정 잔액 부족분 이상으로 총예산을 증액해 주세요." : "감액 규모가 미배정 남은 예산을 초과합니다.");
     return { command: "mileageAnnualSave", body: {
       fiscalYear, totalBudget: String(next), expectedTotalBudget: totalBudget, changeReason,
     } };
@@ -195,7 +202,8 @@ export function budgetRequest(target: BudgetTarget, value: string, reason: strin
   if (expectedAllocated === String(next)) throw new Error("기존 배정 예산과 같은 금액입니다.");
   if (row && next < BigInt(row.paidTotal)) throw new Error("이번 달 지급 총액보다 적게 배정할 수 없습니다.");
   if (next - BigInt(expectedAllocated ?? "0") > BigInt(unallocatedRemaining))
-    throw new Error("증액 규모가 미배정 남은 예산을 초과합니다.");
+    throw new Error(isDeficit(unallocatedRemaining)
+      ? "미배정 잔액 부족분 이상으로 배정 예산을 감액해 주세요." : "증액 규모가 미배정 남은 예산을 초과합니다.");
   return { command: "mileageBudgetAdjust", body: {
     tenantId, targetMonth: month.targetMonth, allocated: String(next), expectedAllocated, changeReason,
   } };
@@ -208,7 +216,7 @@ export function budgetResult(request: unknown, data: unknown, status: number): A
     const { fiscalYear, totalBudget, expectedTotalBudget } = request.body;
     const changeType = expectedTotalBudget === null ? "REGISTER" : "CHANGE";
     if (data.fiscalYear !== fiscalYear || data.totalBudget !== totalBudget || data.changeType !== changeType ||
-        !amount(data.remainingBudget) || !nullableAmount(data.unallocatedRemaining) ||
+        !amount(data.remainingBudget) || !nullableBalance(data.unallocatedRemaining) ||
         typeof data.isAllocationStarted !== "boolean" ||
         (data.isAllocationStarted && (changeType !== "REGISTER" || data.unallocatedRemaining === null))) throw invalid;
     return { fiscalYear, totalBudget, changeType, remainingBudget: data.remainingBudget,
@@ -217,16 +225,26 @@ export function budgetResult(request: unknown, data: unknown, status: number): A
   const { tenantId, targetMonth, allocated } = request.body;
   if (data.tenantId !== tenantId || data.targetMonth !== targetMonth || data.allocated !== allocated ||
       data.allocType !== "ADJUSTED" || !amount(data.paidTotal) || BigInt(data.paidTotal) > BigInt(allocated) ||
-      !amount(data.unallocatedRemaining) || (data.status !== "NORMAL" && data.status !== "EXHAUSTED")) throw invalid;
+      !signedAmount(data.unallocatedRemaining) || (data.status !== "NORMAL" && data.status !== "EXHAUSTED")) throw invalid;
   return { tenantId, targetMonth, allocated, allocType: data.allocType, paidTotal: data.paidTotal,
     status: data.status, unallocatedRemaining: data.unallocatedRemaining };
 }
 
+// A missing entry is meaningful only for a first allocation in the selected tenant's empty month.
+export function latestBudgetTarget({ body }: BudgetRequest, { annual, months }: BudgetOverview): BudgetTarget | undefined {
+  if ("fiscalYear" in body) return body.fiscalYear === annual.fiscalYear ? { annual } : undefined;
+  if (Number(body.targetMonth.slice(0, 4)) !== annual.fiscalYear) return;
+  const month = months.find(item => item.targetMonth === body.targetMonth);
+  if (!month) return;
+  const row = month.tenants.find(item => item.tenantId === body.tenantId);
+  if (!row && (body.expectedAllocated !== null || month.tenants.length > 0)) return;
+  return { annual, month, tenantId: body.tenantId };
+}
+
 // A matching balance alone cannot identify which administrator submitted the change.
 export function budgetMatches(request: BudgetRequest, overview: BudgetOverview) {
-  if (request.command === "mileageAnnualSave") return request.body.fiscalYear === overview.annual.fiscalYear &&
-    request.body.totalBudget === overview.annual.totalBudget;
-  const { tenantId, targetMonth, allocated } = request.body;
-  const month = overview.months.find(row => row.targetMonth === targetMonth);
-  return month?.tenants.find(row => row.tenantId === tenantId)?.allocated === allocated;
+  const latest = latestBudgetTarget(request, overview);
+  if (!latest) return false;
+  if (request.command === "mileageAnnualSave") return request.body.totalBudget === latest.annual.totalBudget;
+  return latest.month?.tenants.find(row => row.tenantId === latest.tenantId)?.allocated === request.body.allocated;
 }

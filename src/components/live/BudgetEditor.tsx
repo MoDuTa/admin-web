@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Profile } from "@/lib/admin/access";
 import { call, RequestError } from "@/lib/admin/client";
 import {
-  budgetDelta, budgetMatches, budgetRequest, budgetResult, points, validAmount,
+  budgetDelta, budgetMatches, budgetRequest, budgetResult, isDeficit, kstMonth, latestBudgetTarget, points, validAmount,
   type BudgetTarget, type BudgetRequest, type BudgetOverview,
 } from "@/lib/admin/mileage-budget";
 import { Dialog, Facts, uncertain, useMutation } from "./AccountParts";
@@ -19,28 +19,44 @@ function existing(target: BudgetTarget) {
   return target.month.tenants.find(row => row.tenantId === target.tenantId)?.allocated ?? null;
 }
 
-export function BudgetCheck({ request, data }: { request: BudgetRequest; data: BudgetOverview }) {
+export function BalanceWarning({ value }: { value: string | null }) {
+  return isDeficit(value) ? <p role="alert">미배정 잔액이 부족합니다. 예산 배정 및 집행 현황을 확인해 주세요.</p> : null;
+}
+
+function balance(value: string | null) {
+  return <span className={isDeficit(value) ? "text-red-800" : undefined}>{points(value, "미제공")}</span>;
+}
+
+export function BudgetCheck({ request, data, failed }: { request: BudgetRequest; data?: BudgetOverview; failed: boolean }) {
   const { before, after } = requestAmounts(request);
-  const { body } = request;
-  const month = "targetMonth" in body ? data.months.find(m => m.targetMonth === body.targetMonth) : undefined;
-  const current = "tenantId" in body ? month?.tenants.find(row => row.tenantId === body.tenantId)?.allocated ?? null :
-    data.annual.totalBudget;
+  const latest = data && latestBudgetTarget(request, data);
+  const row = latest?.month?.tenants.find(item => item.tenantId === latest.tenantId);
   return <>
-    <Facts items={{ "최초 확인 금액": points(before), "요청 금액": points(after), "최근 조회 금액": points(current),
-      "현재 금액 대조": budgetMatches(request, data) ? "요청과 일치" : "요청과 다름" }}/>
-    <p className="muted">현재 금액만으로는 누가 저장했는지 알 수 없습니다. 같은 요청을 자동으로 다시 보내지 않습니다.</p>
+    <Facts items={{ "최초 확인 금액": points(before), "요청 금액": points(after) }}/>
+    {(failed || (data && !latest)) && <p role="alert">최신 예산 정보를 확인하지 못했습니다. 대상과 조회 조건을 확인해 주세요.</p>}
+    {latest && data && <>
+      <Facts items={{
+        "최신 미배정 남은 예산": balance(latest.annual.unallocatedRemaining),
+        "최신 총예산": points(latest.annual.totalBudget),
+        ...(latest.month ? { "최신 배정 예산": points(row?.allocated ?? null),
+          "최신 지급 총액": row ? points(row.paidTotal) : "조회 행 없음" } : {}),
+        "현재 금액 대조": budgetMatches(request, data) ? "요청과 일치" : "요청과 다름",
+      }}/>
+      <BalanceWarning value={latest.annual.unallocatedRemaining}/>
+      <p className="muted">현재 금액만으로는 누가 저장했는지 알 수 없습니다. 같은 요청을 자동으로 다시 보내지 않습니다.</p>
+    </>}
   </>;
 }
 
 type Props = {
   profile: Profile; target: BudgetTarget; name?: string; now: () => number;
-  data?: BudgetOverview; feedback: ReactNode; refresh: () => void;
+  data?: BudgetOverview; failed: boolean; feedback: ReactNode; refresh: () => void;
   remember: (request?: BudgetRequest) => void;
   ended: boolean; onEnded: (id: string) => void;
   close: (message?: string) => void;
 };
 
-export function BudgetEditor({ profile, target, name, now, data, feedback, refresh, remember, close, ended, onEnded }: Props) {
+export function BudgetEditor({ profile, target, name, now, data, failed, feedback, refresh, remember, close, ended, onEnded }: Props) {
   const [baseline, setBaseline] = useState(target);
   const snapshot = { ...baseline, ended };
   const before = existing(snapshot);
@@ -82,10 +98,10 @@ export function BudgetEditor({ profile, target, name, now, data, feedback, refre
         if (signal.aborted) return;
         const unknown = uncertain(e);
         if (!unknown) remember();
-        if (unknown || (e instanceof RequestError && (e.status === 409 || e.code === "MIL_TARGET_MONTH_INVALID"))) {
-          const code = e instanceof RequestError ? e.code : "";
+        const code = e instanceof RequestError ? e.code : "";
+        const blocked = code === "MIL_TENANT_ENDED" || code === "MIL_TARGET_MONTH_INVALID" || code === "MIL_FISCAL_YEAR_INVALID";
+        if (unknown || blocked || (e instanceof RequestError && e.status === 409)) {
           if (code === "MIL_TENANT_ENDED" && tenantId) onEnded(tenantId);
-          const blocked = code === "MIL_TENANT_ENDED" || code === "MIL_TARGET_MONTH_INVALID";
           setCheck({ request, unknown, blocked, message: unknown || !(e instanceof RequestError) ? "저장 결과 미확인" : e.message });
           refresh();
           return;
@@ -96,37 +112,46 @@ export function BudgetEditor({ profile, target, name, now, data, feedback, refre
     });
   }
 
-  function reconsider(latest: BudgetOverview) {
+  const latest = check && data && latestBudgetTarget(check.request, data);
+  const current = kstMonth(now());
+  const outOfPeriod = latest?.month ? latest.month.targetMonth !== current : annual.fiscalYear < Number(current.slice(0, 4));
+  const currentRow = latest?.month?.tenants.find(item => item.tenantId === tenantId);
+  const waiting = latest?.month && (latest.month.planStatus !== "PLANNED" || latest.annual.unallocatedRemaining === null ||
+    (currentRow?.allocated === null && currentRow.plannedAmount !== null));
+
+  function reconsider(latest: BudgetTarget) {
     // A new baseline is adopted only by an explicit decision on a fresh read.
-    setBaseline({ ...snapshot, annual: latest.annual, month: latest.months.find(m => m.targetMonth === month?.targetMonth) });
+    setBaseline(latest);
     remember();
     setReview(false);
     setCheck(undefined);
   }
   return <Dialog title={title} onClose={() => close()} pending={mutation.pending}>
     <h3 tabIndex={-1} ref={heading}>{check ? "저장 결과 확인" : review ? "변경 전후 비교" : "예산 입력"}</h3>
-    <Facts items={{
-      ...(month ? { "대상 지자체": tenantId + " · " + (name ?? "이름 미확인"), "대상 연월": month.targetMonth,
-        "기존 지급 총액": row ? points(row.paidTotal) : "조회 행 없음",
-        "기존 적립 상태": !row?.status ? "미등록" : row.status === "NORMAL" ? "정상" : "소진 · 적립 중단" } :
-        { "대상 회계연도": annual.fiscalYear + "년", "회계연도 남은 예산": points(annual.remainingBudget) }),
-      [month ? "기존 배정 예산" : "기존 총예산"]: points(before),
-      "미배정 남은 예산": points(annual.unallocatedRemaining, "미제공"),
-    }}/>
     {check ? <>
       <p role="alert">{check.message}</p>
+      <p>{month ? month.targetMonth + " · " + tenantId + " · " + (name ?? "이름 미확인") : annual.fiscalYear + "년 총예산"}</p>
+      <BudgetCheck request={check.request} data={data} failed={failed}/>
+      <p className="break-words">기존 변경 사유 · {reason.trim() || "없음"}</p>
       {feedback}
-      {data && <>
-        <BudgetCheck request={check.request} data={data}/>
-        <p>기존 변경 사유 · {reason.trim() || "없음"}</p>
-        <div className="toolbar">
-          <button onClick={refresh}>다시 조회</button>
-          {check.unknown && <button onClick={() => { remember(); close(); }}>확인 종료</button>}
-          {!check.blocked && !ended && !budgetMatches(check.request, data) &&
-            <button className="primary" onClick={() => reconsider(data)}>다시 검토</button>}
-        </div>
-      </>}
+      {latest && !check.blocked && (outOfPeriod ? <p className="muted">변경 가능한 기간이 지났습니다. 조회 기간을 확인해 주세요.</p> :
+        waiting && <p className="muted">배정 준비가 끝난 뒤 다시 조회해 주세요.</p>)}
+      <div className="toolbar">
+        {!failed && <button onClick={refresh}>다시 조회</button>}
+        {check.unknown && data && latest && <button onClick={() => { remember(); close(); }}>확인 종료</button>}
+        {latest && data && !outOfPeriod && !waiting && !check.blocked && !ended && !budgetMatches(check.request, data) &&
+          <button className="primary" onClick={() => reconsider(latest)}>다시 검토</button>}
+      </div>
     </> : <>
+      <Facts items={{
+        ...(month ? { "대상 지자체": tenantId + " · " + (name ?? "이름 미확인"), "대상 연월": month.targetMonth,
+          "기존 지급 총액": row ? points(row.paidTotal) : "조회 행 없음",
+          "기존 적립 상태": !row?.status ? "미등록" : row.status === "NORMAL" ? "정상" : "소진 · 적립 중단" } :
+          { "대상 회계연도": annual.fiscalYear + "년", "회계연도 남은 예산": points(annual.remainingBudget) }),
+        [month ? "기존 배정 예산" : "기존 총예산"]: points(before),
+        "미배정 남은 예산": balance(annual.unallocatedRemaining),
+      }}/>
+      <BalanceWarning value={annual.unallocatedRemaining}/>
       <p className="muted">{month ?
         "증감분 대신 최종 배정 금액을 입력하세요. 조정 후 잔액에 따라 적립이 중단되거나 재개될 수 있습니다." :
         "기존 월 배정은 유지되고 다음 배정부터 반영됩니다. 총예산 미등록으로 건너뛴 당월 배정은 등록 시 시작될 수 있으며 지자체별 저장은 순차적으로 진행됩니다."}</p>
