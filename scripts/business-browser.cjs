@@ -7,6 +7,7 @@ const { handleTarget, checkTarget } = require("./target-browser.cjs");
 const { handleIndependent, checkIndependent } = require("./independent-browser.cjs");
 const { handleTenant, checkTenants } = require("./tenant-browser.cjs");
 const { handleMileage, checkMileage, readyForNavigation } = require("./mileage-browser.cjs");
+const { handlePayment, checkPayment, checkPaymentAccess } = require("./payment-browser.cjs");
 const { handleReservations, checkReservations } = require("./tenant-reservations-browser.cjs");
 
 const stamp = "2026-12-23T00:00:00Z";
@@ -241,11 +242,11 @@ function handlePolicy({ req, url, actor, body, send }) {
 
 async function handleBusiness(args) {
   const { req, actor, url } = args;
-  if (!/^\/api\/(admin|central|ops)\/(tenant|account|policy|mileage)\//.test(url.pathname)) return false;
+  if (!/^\/api\/(admin|central|ops)\/(tenant|account|policy|mileage|payment)\//.test(url.pathname)) return false;
   assert.ok(!actor.ended);
   assert.equal(req.headers.cookie, undefined);
   assert.equal(req.headers["x-tenant-id"], undefined);
-  const accepted = await handleMileage(args) || await handleIndependent(args) || await handleTarget(args) || await handlePrice(args) ||
+  const accepted = handlePayment(args) || await handleMileage(args) || await handleIndependent(args) || await handleTarget(args) || await handlePrice(args) ||
     handleReservations(args) || await handleTenant(args) || await handleAccounts(args) || handlePolicy(args);
   assert.ok(accepted, "Unexpected business request " + req.method + " " + url.pathname);
   return true;
@@ -592,6 +593,7 @@ async function checkBusiness(options) {
         assert.match(response.headers()["cache-control"],/no-store/);
         assert.ok(!("data" in await response.json()));
       }
+      await checkPaymentAccess(page,role,run,home,title,options.heading);
       if (role !== "CENTRAL_MASTER") {
         for (const command of ["mileageRulesSave","mileageAnnualSave","mileageBudgetAdjust"]) await run({command},403);
         if (role !== "CENTRAL_GENERAL") {
@@ -653,7 +655,9 @@ async function checkBusiness(options) {
   await checkIndependent(options);
   await checkTenants(options);
   await checkReservations(options);
+  console.log("PASS payment / seven roles, menu, direct URL, commands and refund filter restrictions");
   await checkMileage(options);
+  await checkPayment(options);
   console.log("PASS seven business roles / restricted writes / mobile and desktop");
 }
 
