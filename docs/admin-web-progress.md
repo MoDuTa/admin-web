@@ -2,6 +2,15 @@
 
 실행 환경과 로컬 검사 명령은 [README](../README.md)에 정리했다.
 
+## PR 7 지자체 거래 내역 · 2026-12-30
+
+[이슈 #29](https://github.com/MoDuTa/admin-web/issues/29) · [WBS 3.2.5.3.1](https://docs.google.com/spreadsheets/d/1yUGJnFqO4EH9ueCh_frofyI9596Es-UPathFRgeWup4/edit?gid=822044532#gid=822044532&range=B226:C226)의 결제·환불 조회를 연결했다. [API 대조와 검증 상세](pr7-payment.md)는 관리자 웹 `653272a` 및 백엔드 `6718a6e`를 기준으로 하며 이후 `a9fa8e8`까지 계약 변경이 없음을 확인했다.
+
+- L-14 거래 내역(`/seoul/transactions`)에서 지자체 대표·담당자만 API-PAY-04·05로 소속 거래를 조회한다. 업무 명령은 115개에서 117개, 고유 메서드·경로 조합은 113개에서 115개가 됐다.
+- 한국 시간 종료일 포함 12개월, 결제 전용 상태·원 업무 필터와 이전·다음 쪽, 목록 기반 상세 및 번호 복사를 제공한다. 원·P와 모의 거래를 구분한다. 잘못된 응답은 차단하고 재시도와 첫 쪽 복귀를 제공한다.
+- [PR #30 리뷰](https://github.com/MoDuTa/admin-web/pull/30#pullrequestreview-6556458343) 반영 후 단위 479건과 인증·플랫폼·작업 공간·CI 정책 112건을 합쳐 591건이 통과했다. 실제 Chrome과 모의 Gateway 단일 서버 113항목·공유 Redis 두 서버 116항목, 격리 Redis 14항목, 지도 런타임 설정과 Docker 이미지 검사가 통과했다.
+- 실제 Gateway·Payment 연동은 미검증이다. 결제 상세에서 회원 번호를 복사할 수 있다. 가린 이름 조회는 미납 현황 개발 시 API-BIL-11과 API-ACC-42로 처리한다. 미납·정산, 거래 실행, 마일리지 이관 집계는 포함하지 않았다.
+
 ## PR #27 예산 저장 거절 후 재조회와 음수 잔액 · 2026-12-30
 
 [리뷰](https://github.com/MoDuTa/admin-web/pull/27#pullrequestreview-6555612448)의 두 사례를 관리자 웹 `852c996`에서 재현했다. 백엔드 `0b7cd5e`의 예산 명세·구현을 대조했고, 이후 `d5666d5`의 현장 운영 변경은 이 계약에 영향이 없다.

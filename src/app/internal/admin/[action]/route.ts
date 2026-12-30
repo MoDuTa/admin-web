@@ -4,6 +4,7 @@ import { ApiError, forbidden, invalid, localMode } from "@/lib/admin/gateway";
 import { requestFor } from "@/lib/admin/commands";
 import { runWithReceipt, staffRecovery } from "@/lib/admin/staff-recovery";
 import { checkedMileage } from "@/lib/admin/mileage";
+import { checkedPayment } from "@/lib/admin/payment-response";
 import { registry } from "@/lib/admin/registry";
 import { authorized, change, checkReady, localProfile, login, logout, sessionProfile } from "@/lib/admin/session";
 import { cookieName, sessionContext, sessionId } from "@/lib/admin/session-cookie";
@@ -198,6 +199,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     const spec = requestFor(registry[input.command], verified, input);
     const result = await runWithReceipt(id, verified, input.command, input,
       () => authorized(id, input.context, spec));
+    if (spec.path.startsWith("/admin/payment/")) return reply(checkedPayment(input.command, input, result));
     return reply(spec.path.startsWith("/central/mileage/") ? checkedMileage(input.command, input, result) : result);
   } catch (error) {
     const e = error instanceof ApiError ? error : new ApiError(500, "ADMIN_ERROR");

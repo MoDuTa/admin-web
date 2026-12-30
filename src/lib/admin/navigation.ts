@@ -4,7 +4,7 @@ export type Menu = {
   path: string;
   title: string;
   roles: readonly Role[];
-  view: "start" | "accounts" | "assets" | "ops" | "policy" | "mileage" | "simulator" | "waiting";
+  view: "start" | "accounts" | "assets" | "ops" | "policy" | "mileage" | "payment" | "simulator" | "waiting";
   note?: string;
 };
 
@@ -29,6 +29,7 @@ const catalog: Menu[] = [
   { path: "/seoul/centers", title: "센터·기사 관할", roles: local, view: "ops" },
   { path: "/seoul/redistribution", title: "재배치·기사 배정", roles: local, view: "ops" },
   { path: "/seoul/reports", title: "신고·회수", roles: local, view: "ops" },
+  { path: "/seoul/transactions", title: "거래 내역", roles: local, view: "payment" },
   { path: "/seoul/policies", title: "운영 정책", roles: local, view: "policy" },
   { path: "/platform", title: "운영 개요", roles: root, view: "start" },
   { path: "/platform", title: "업무 점검", roles: platform.filter(role => role !== "ROOT"), view: "start" },
