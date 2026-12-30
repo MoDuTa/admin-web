@@ -2,6 +2,16 @@
 
 실행 환경과 로컬 검사 명령은 [README](../README.md)에 정리했다.
 
+## PR 6 행안부 마일리지 지급 기준·예산 · 2026-12-30
+
+[이슈 #26](https://github.com/MoDuTa/admin-web/issues/26) · [WBS 3.2.3.3.3](https://docs.google.com/spreadsheets/d/1yUGJnFqO4EH9ueCh_frofyI9596Es-UPathFRgeWup4/edit?gid=822044532)에서 기존 #15의 플랫폼 약관에 이어 마일리지 기준과 예산을 연결했다. [명세 대조와 로컬 검증](pr6-mileage-budget.md)은 관리자 웹 `75aec8d`와 백엔드 `8cb0b91`을 기준으로 한다.
+
+- `/national/mileage-rules`와 `/national/budget`은 중앙 대표·담당자에게 제공한다. 대표만 변경을 검토하고 저장할 수 있다. API-MIL-01~05로 110개 명령이 115개, 고유 메서드와 경로 조합이 108개에서 113개가 됐다.
+- 지급 기준 이력의 커서와 현재 번호를 보존한다. 예산은 연간, 전국 월별, 지자체별 집계와 당월·연간 변경을 구분한다. 미등록·0P, 음수 사용액과 큰 정수 문자열을 보존한다. 자동 배정 저장 중, 최초 배정과 적립 중단을 구분한다.
+- 충돌 시 입력을 유지하고 재검토한다. 저장 결과가 불명확하면 제출 당시 기준과 최신 조회 결과를 대조한다. 세션 변경 시 이전 결과 확인 기록을 정리한다.
+- 단위 445건(신규 35건), 인증·플랫폼·작업 공간·CI 정책 112건으로 총 557건을 통과했다. 실제 Chrome과 모의 Gateway 단일 서버 96항목·공유 Redis 두 서버 99항목, 격리 Redis 14항목, 지도 런타임 설정과 Docker의 비루트 실행·HTTP 200·OCI 검사를 통과했다.
+- 실제 Gateway·Tenant·Mileage, 월말 DB 경합, 자동 배정과 대여소 재판정, 적립 및 Kafka 처리는 통합 검증이 남아 있다.
+
 ## PR 5 지자체 운영 중지·종료 예약 · 2026-12-30
 
 [이슈 #20](https://github.com/MoDuTa/admin-web/issues/20) · [WBS 3.2.3.3.2](https://docs.google.com/spreadsheets/d/1yUGJnFqO4EH9ueCh_frofyI9596Es-UPathFRgeWup4/edit?gid=822044532#gid=822044532&range=B194:C194) 중 지자체 상세에 **운영 예약**을 추가했다. [계약과 검증 상세](pr5-tenant-reservations.md)에 관리자 웹 `62aedd3`, 백엔드 `be97355` 및 이후 `75415f3`까지 확인한 내용을 기록했다. 기존 101개 명령에 API-TNT-09~11·23~28을 더해 110개 명령, 고유 HTTP 메서드·경로 108개다.
