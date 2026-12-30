@@ -16,7 +16,8 @@ const commands = Object.values(registry);
 const previous = Object.fromEntries(Object.entries(registry).filter(([,c]) =>
   /^\/(?:ops|admin|central)\/(?:account|policy|tenant)\//.test(c.path) && !c.path.includes("-reservations")));
 
-const baseline = commands.filter(c => !c.path.startsWith("/central/mileage/"));
+const beforePayment = commands.filter(c => !c.path.startsWith("/admin/payment/"));
+const baseline = beforePayment.filter(c => !c.path.startsWith("/central/mileage/"));
 const original = baseline.filter(c => !c.path.includes("-reservations"));
 
 test("업무 메뉴·직접 경로에 같은 역할표 적용, 7개 역할과 제한된 세션의 명령 범위 확인", () => {
@@ -39,7 +40,11 @@ test("업무 메뉴·직접 경로에 같은 역할표 적용, 7개 역할과 �
     const added = role === "CENTRAL_MASTER" ? 6 : role === "TENANT_MASTER" ? 3 : 0;
     assert.equal(baseline.filter(c => c.roles.includes(role)).length, totals[role] + added);
     const mileage = role === "CENTRAL_MASTER" ? 5 : role === "CENTRAL_GENERAL" ? 2 : 0;
-    assert.equal(commands.filter(c => c.roles.includes(role)).length, totals[role] + added + mileage);
+    assert.equal(beforePayment.filter(c => c.roles.includes(role)).length, totals[role] + added + mileage);
+    const payments = role === "TENANT_MASTER" || role === "TENANT_GENERAL";
+    assert.equal(commands.filter(c => c.roles.includes(role)).length, totals[role] + added + mileage + (payments ? 2 : 0));
+    assert.deepEqual(menusFor(profile).filter(m => m.view === "payment").map(m => m.path),
+      payments ? ["/seoul/transactions"] : []);
     assert.deepEqual(menusFor(profile).filter(m => m.view === "mileage").map(m => m.path),
       mileage ? ["/national/budget","/national/mileage-rules"] : []);
     for (const cmd of commands) {
@@ -53,21 +58,26 @@ test("업무 메뉴·직접 경로에 같은 역할표 적용, 7개 역할과 �
   }
 });
 
-test("기존 계정·정책·지자체 및 자산 업무 보존, 115개 명령에 113개 업무 경로만 허용하고 인증·시민·미구현 명령은 제외", () => {
+test("기존 계정·정책·지자체 및 자산 업무 보존, 117개 명령에 115개 업무 경로만 허용하고 인증·시민·미구현 명령은 제외", () => {
   assert.ok(Object.isFrozen(registry));
   assert.equal(original.length,101);
   assert.equal(baseline.length,110);
-  assert.equal(commands.length,115);
+  assert.equal(beforePayment.length,115);
+  assert.equal(commands.length,117);
   assert.equal(Object.keys(previous).length,59);
   assert.equal(new Set(Object.values(previous).map(c => c.method+" "+c.path)).size,59);
   assert.equal(new Set(original.map(c => c.method+" "+c.path)).size,99);
   assert.equal(new Set(baseline.map(c => c.method+" "+c.path)).size,108);
-  assert.equal(new Set(commands.map(c => c.method+" "+c.path)).size,113);
+  assert.equal(new Set(beforePayment.map(c => c.method+" "+c.path)).size,113);
+  assert.equal(new Set(commands.map(c => c.method+" "+c.path)).size,115);
+  assert.deepEqual(commands.filter(c => c.path.startsWith("/admin/payment/")).map(c => c.method+" "+c.path).sort(),
+    ["GET /admin/payment/payments","GET /admin/payment/refunds"]);
   assert.deepEqual(Object.keys(registry).filter(k => registry[k].idempotent).sort(),
     ["bikeBind","bikeBlock","bikeCreate","centerCreate","ownActivationSubmit","policySave","productSave","stationCreate","tenantCreate","termsSave"]);
   for (const cmd of commands) {
-    assert.match(cmd.path,/^\/(?:ops|admin|central)\/(?:account|policy|tenant|bike|station|field-ops|report|simulator|mileage)\//);
-    if (cmd.path.startsWith("/central/mileage/") || Object.values(previous).includes(cmd) || cmd.path.includes("-reservations") || cmd.path.startsWith("/ops/")) assert.equal(cmd.region,undefined);
+    assert.match(cmd.path,/^\/(?:ops|admin|central)\/(?:account|policy|tenant|bike|station|field-ops|report|simulator|mileage|payment)\//);
+    if (cmd.path.startsWith("/central/mileage/") || cmd.path.startsWith("/admin/payment/") ||
+        Object.values(previous).includes(cmd) || cmd.path.includes("-reservations") || cmd.path.startsWith("/ops/")) assert.equal(cmd.region,undefined);
     else assert.equal(cmd.region, cmd.path.startsWith("/central/") ? "select" : "own");
     if (cmd.fields || cmd.query) assert.equal(typeof cmd.validate,"function");
   }

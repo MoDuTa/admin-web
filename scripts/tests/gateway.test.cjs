@@ -337,3 +337,42 @@ test("마일리지 BFF는 200과 요청에 맞는 내용만 전달하고 잘못�
   for (const command of ["mileageRules","mileageRulesSave","mileageBudgets","mileageBudgetAdjust","mileageUnknown"])
     assert.throws(()=>checkedMileage(command,{body},valid),malformed);
 });
+
+test("Payment 거래 조회 오류는 입력과 커서 안내만 노출하고 Gateway의 권한·장애 메시지를 보존한다", async t => {
+  setup(t);
+  for (const [status, code, hint] of [
+    [400,"PAY_PERIOD_INVALID","12개월"],
+    [400,"PAY_INVALID_INPUT","조회 조건"],
+    [400,"PAY_CURSOR_INVALID","첫 페이지"],
+    [400,"PAY_UNKNOWN","입력값"],
+    [403,"GWY_FORBIDDEN","접근 권한"],
+    [503,"GWY_UPSTREAM_UNAVAILABLE","일시적으로"],
+  ]) {
+    globalThis.fetch.mock.mockImplementation(async () =>
+      Response.json({code,message:"internal detail",requestId:"test-request"},{status}));
+    for (const list of ["payments","refunds"]) {
+      await assert.rejects(gateway({method:"GET",path:"/admin/payment/"+list+"?size=10"}), error =>
+        error.status===status && error.code===code && error.requestId==="test-request" &&
+        error.message.includes(hint) && !error.message.includes("internal detail"));
+    }
+  }
+});
+
+test("지자체 거래 내역은 중앙 Gateway에서 소속을 판정하고 등록한 두 조회 경로로만 전송한다", async t => {
+  const { registry } = require("../../src/lib/admin/registry.ts");
+  const { requestFor } = require("../../src/lib/admin/commands.ts");
+  const calls = setup(t);
+  const actor = {roleCode:"TENANT_GENERAL",tenantId:"008",sessionType:"NORMAL"};
+  const query = {from:"2028-02-29",to:"2028-03-01",cursor:"a+/=&",size:10};
+  for (const [name, resource] of [["paymentList","payments"],["refundList","refunds"]]) {
+    const spec = requestFor(registry[name], actor, {query});
+    await gateway(spec,"test-only");
+    const call = calls.at(-1);
+    assert.equal(call.url,internal+"/api/admin/payment/"+resource+"?from=2028-02-29&to=2028-03-01&cursor=a%2B%2F%3D%26&size=10");
+    assert.equal(call.method,"GET");
+    assert.equal(call.body,undefined);
+    assert.equal(call.cache,"no-store");
+    assert.deepEqual([...call.headers.keys()].sort(),["accept","authorization"]);
+  }
+  assert.equal(calls.length,2);
+});

@@ -3,6 +3,7 @@ import { accountCommands } from "./accounts";
 import { tenantCommands } from "./tenants";
 import { budgetCommands } from "./mileage-budget";
 import { ruleCommands } from "./mileage-rules";
+import { paymentCommands } from "./payment";
 import { policyCommands } from "./policy";
 import { bikeCommands } from "./bikes";
 import { stationCommands } from "./stations";
@@ -18,6 +19,7 @@ export const registry: Readonly<Record<string, Command>> = Object.freeze({
   ...policyCommands,
   ...ruleCommands,
   ...budgetCommands,
+  ...paymentCommands,
   ...bikeCommands,
   ...stationCommands,
   ...fieldCommands,

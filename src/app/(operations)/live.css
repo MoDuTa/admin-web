@@ -198,3 +198,38 @@
   .live .reservation-facts div { grid-template-columns: 64px 1fr; font-size: 13px; }
   .live .reservation-card .fields { grid-template-columns: minmax(0,1fr); }
 }
+
+/* L-14. Keep complete identifiers available in the detail dialog on narrow screens. */
+.live .payment-history .panel > .toolbar:first-child { margin-top: 0; }
+.live .payment-history form > .toolbar:last-of-type, .live .payment-history .pages { margin-bottom: 0; }
+.live .payment-history form .muted { align-self: center; font-size: 13px; }
+.live .payment-history form > p:not(:empty) { margin-top: 8px; }
+.live .payment-history form button[aria-pressed] { font-size: 13px; padding: 6px 10px; min-height: 34px; }
+.live .payment-history form button[aria-pressed=true] { color: #075c4d; background: #e2f6ee; border-color: #65a892; }
+.live .transactions { font-variant-numeric: tabular-nums; }
+.live .transactions tbody tr { cursor: pointer; }
+.live .transactions tbody tr:is(:hover,:focus-within) td { background: #edf6f0; }
+.live .transactions td { white-space: nowrap; }
+.live .transactions td .muted { font-size: 12px; }
+.live .transactions td div + div, .live .transactions td span + div { margin-top: 4px; }
+.live .transaction-number { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.live .transaction-number span { display: inline-block; max-width: 11ch; vertical-align: bottom; text-overflow: ellipsis; overflow: hidden; }
+.live .transaction-id button { display: flex; align-items: center; gap: 5px; font-size: 13px; min-height: 32px; padding: 5px 9px; margin-top: 6px; }
+.live .transaction-id [aria-live] { color: #425e53; font-size: 12px; }
+@media (max-width: 900px) {
+  .live .payment-history form .toolbar { gap: 8px; }
+  .live .payment-history form label { flex: 1 1 134px; }
+  .live .payment-history form :is(input,select) { width: 100%; }
+  .live .payment-history form input { padding-inline: 6px; }
+  .live table.transactions { min-width: 0; }
+  .live .transactions thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .live .transactions :is(tbody,tr,td) { display: block; }
+  .live .transactions tr { border: 1px solid #d8e3dc; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+  .live .transactions tr td { text-align: right; border: 0; padding: 6px 0; white-space: normal; }
+  .live .transactions td[data-label] { display: grid; grid-template-columns: 34% minmax(0,1fr); gap: 0 8px; justify-items: end; }
+  .live .transactions td[data-label]::before { content: attr(data-label); grid-row: span 2; justify-self: start; text-align: left; font-size: 12px; color: #576d63; }
+  .live .transaction-number { max-width: 100%; }
+  .live .transaction-number span { max-width: min(11ch, 100% - 10ch); }
+  .live .transactions tr td:last-child { padding-bottom: 0; }
+  .live .transactions td button { width: 100%; min-height: 39px; }
+}
