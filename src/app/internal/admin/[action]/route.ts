@@ -3,6 +3,7 @@ import { logoutUnconfirmed, object, recoverySeconds } from "@/lib/admin/access";
 import { ApiError, forbidden, invalid, localMode } from "@/lib/admin/gateway";
 import { requestFor } from "@/lib/admin/commands";
 import { runWithReceipt, staffRecovery } from "@/lib/admin/staff-recovery";
+import { checkedMileage } from "@/lib/admin/mileage";
 import { registry } from "@/lib/admin/registry";
 import { authorized, change, checkReady, localProfile, login, logout, sessionProfile } from "@/lib/admin/session";
 import { cookieName, sessionContext, sessionId } from "@/lib/admin/session-cookie";
@@ -195,8 +196,9 @@ export async function POST(req: NextRequest, { params }: Params) {
     if (typeof input.command !== "string" || !Object.hasOwn(registry, input.command)) forbidden();
     const verified = await sessionProfile(id, input.context);
     const spec = requestFor(registry[input.command], verified, input);
-    return reply(await runWithReceipt(id, verified, input.command, input,
-      () => authorized(id, input.context, spec)));
+    const result = await runWithReceipt(id, verified, input.command, input,
+      () => authorized(id, input.context, spec));
+    return reply(spec.path.startsWith("/central/mileage/") ? checkedMileage(input.command, input, result) : result);
   } catch (error) {
     const e = error instanceof ApiError ? error : new ApiError(500, "ADMIN_ERROR");
     const result = reply({ code: e.code, message: e.message, requestId: e.requestId, retryAfter: e.retryAfter,
