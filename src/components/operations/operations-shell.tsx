@@ -4,8 +4,8 @@ import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { Bike, Boxes, ChevronRight, ClipboardList, FileText, Gauge, Landmark, LayoutDashboard,
-  LogOut, MapPin, MapPinned, Menu, PanelLeft, Radio, ShieldCheck, Truck, Users, Wrench, X } from "lucide-react";
+import { Bike, Boxes, ChevronRight, ClipboardList, Coins, FileText, Gauge, Landmark, LayoutDashboard,
+  LogOut, MapPin, MapPinned, Menu, PanelLeft, Radio, ShieldCheck, Truck, Users, Wallet, Wrench, X } from "lucide-react";
 import { home as accountHome, roles, type Profile } from "@/lib/admin/access";
 import { menusFor } from "@/lib/admin/navigation";
 import { signOut } from "@/lib/admin/client";
@@ -14,6 +14,7 @@ import styles from "./operations-shell.module.css";
 const icons = {
   "전국 운영 현황": LayoutDashboard, "참여 지자체": Landmark, "대표·담당자 계정": ShieldCheck,
   "지역별 자전거": Bike, "지역별 신고 현황": ClipboardList, "플랫폼 약관 관리": FileText,
+  "마일리지 지급 기준": Coins, "마일리지 예산": Wallet,
   "현장 운영": Gauge, "운영 준비": Boxes, "담당자 계정": ShieldCheck, "기사 계정": Users, "대여소 관리": MapPin,
   "비콘 점검": Radio, "자전거 관리": Bike, "현장 지도·재고": MapPinned, "센터·기사 관할": Wrench,
   "재배치·기사 배정": Truck, "신고·회수": ClipboardList, "운영 정책": FileText,

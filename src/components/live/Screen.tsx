@@ -10,6 +10,9 @@ import { PendingPlatform } from "@/components/operations/pending-platform";
 import { localMode } from "@/lib/admin/gateway";
 import { requireProfile } from "@/lib/admin/page";
 import { Accounts } from "./Accounts";
+import { MileageRules } from "./MileageRules";
+import { kstMonth } from "@/lib/admin/mileage-budget";
+import { MileageBudget } from "./MileageBudget";
 import { Policy } from "./Policy";
 import { Bikes } from "./Bikes";
 import { Simulator } from "./Simulator";
@@ -29,7 +32,7 @@ function Start({ profile }: { profile: Profile }) {
     <div className="panel">
       <h2>연동 대기 중</h2>
       <p className="muted">{profile.tenantId ? "AI 예측, 재배치 배정, 정비·입고, 결제, 정산·통계" :
-        profile.roleCode.startsWith("CENTRAL") ? "마일리지 기준·예산, 전국 통계" :
+        profile.roleCode.startsWith("CENTRAL") ? "전국 통계" :
         "서비스 모니터링, 수동 점검 및 청구 처리"} 기능은 서버 연동 준비 중입니다.</p>
     </div>
   </>;
@@ -57,6 +60,8 @@ export async function Screen({ path, search }: { path: string; search?: Platform
       menu.view === "assets" ? path.endsWith("/bicycles") ? <Bikes profile={profile}/> : <Stations profile={profile} menu={menu}/> :
       menu.view === "ops" ? path.endsWith("/reports") ? <Reports profile={profile} menu={menu}/> : <Field profile={profile} menu={menu}/> :
       menu.view === "accounts" ? <Accounts profile={profile} path={path}/> :
+      menu.view === "mileage" ? path.endsWith("/budget") ? <MileageBudget profile={profile} currentMonth={kstMonth()}/> :
+        <MileageRules profile={profile}/> :
       menu.view === "policy" ? <Policy profile={profile}/> :
       <p className="panel">{menu.note ?? "서버 연동 준비 중입니다."}</p>}
   </section>;

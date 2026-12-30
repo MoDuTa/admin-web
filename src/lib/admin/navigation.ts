@@ -4,7 +4,7 @@ export type Menu = {
   path: string;
   title: string;
   roles: readonly Role[];
-  view: "start" | "accounts" | "assets" | "ops" | "policy" | "simulator" | "waiting";
+  view: "start" | "accounts" | "assets" | "ops" | "policy" | "mileage" | "simulator" | "waiting";
   note?: string;
 };
 
@@ -15,6 +15,8 @@ const catalog: Menu[] = [
   { path: "/national/accounts", title: "대표·담당자 계정", roles: central, view: "accounts" },
   { path: "/national/bicycles", title: "지역별 자전거", roles: central, view: "assets" },
   { path: "/national/reports", title: "지역별 신고 현황", roles: central, view: "ops" },
+  { path: "/national/budget", title: "마일리지 예산", roles: central, view: "mileage" },
+  { path: "/national/mileage-rules", title: "마일리지 지급 기준", roles: central, view: "mileage" },
   { path: "/national/terms", title: "플랫폼 약관 관리", roles: central, view: "policy" },
   { path: "/seoul", title: "현장 운영", roles: local, view: "start" },
   { path: "/seoul/preparation", title: "운영 준비", roles: local, view: "accounts" },

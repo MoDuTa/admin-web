@@ -6,6 +6,7 @@ const { handlePrice, checkPrice } = require("./price-browser.cjs");
 const { handleTarget, checkTarget } = require("./target-browser.cjs");
 const { handleIndependent, checkIndependent } = require("./independent-browser.cjs");
 const { handleTenant, checkTenants } = require("./tenant-browser.cjs");
+const { handleMileage, checkMileage, readyForNavigation } = require("./mileage-browser.cjs");
 const { handleReservations, checkReservations } = require("./tenant-reservations-browser.cjs");
 
 const stamp = "2026-12-23T00:00:00Z";
@@ -240,11 +241,11 @@ function handlePolicy({ req, url, actor, body, send }) {
 
 async function handleBusiness(args) {
   const { req, actor, url } = args;
-  if (!/^\/api\/(admin|central|ops)\/(tenant|account|policy)\//.test(url.pathname)) return false;
+  if (!/^\/api\/(admin|central|ops)\/(tenant|account|policy|mileage)\//.test(url.pathname)) return false;
   assert.ok(!actor.ended);
   assert.equal(req.headers.cookie, undefined);
   assert.equal(req.headers["x-tenant-id"], undefined);
-  const accepted = await handleIndependent(args) || await handleTarget(args) || await handlePrice(args) ||
+  const accepted = await handleMileage(args) || await handleIndependent(args) || await handleTarget(args) || await handlePrice(args) ||
     handleReservations(args) || await handleTenant(args) || await handleAccounts(args) || handlePolicy(args);
   assert.ok(accepted, "Unexpected business request " + req.method + " " + url.pathname);
   return true;
@@ -581,6 +582,7 @@ async function checkBusiness(options) {
       const page = await watchPage(context,errors,(path,status) =>
         name === "town" && path === "/internal/admin/run" && status === 503 && !failure);
       await page.goto("/login");
+      await readyForNavigation(page);
       const profile = await workspaceLogin(page,origin,name,role,home,title);
       async function run(args,status) {
         const response = await context.request.post("/internal/admin/run",{
@@ -589,6 +591,20 @@ async function checkBusiness(options) {
         assert.equal(response.status(),status);
         assert.match(response.headers()["cache-control"],/no-store/);
         assert.ok(!("data" in await response.json()));
+      }
+      if (role !== "CENTRAL_MASTER") {
+        for (const command of ["mileageRulesSave","mileageAnnualSave","mileageBudgetAdjust"]) await run({command},403);
+        if (role !== "CENTRAL_GENERAL") {
+          for (const command of ["mileageRules","mileageBudgets"]) await run({command},403);
+          for (const url of ["/national/mileage-rules","/national/budget"]) {
+            assert.equal(await page.locator('a[href="'+url+'"]').count(),0);
+            await readyForNavigation(page);
+            await page.goto(url);
+            await page.waitForURL(u=>u.pathname===home);
+            await options.heading(page,title);
+            await readyForNavigation(page);
+          }
+        }
       }
       if (role !== "TENANT_MASTER") await run({command:"ownSchedulePause"},403);
       if (role !== "CENTRAL_MASTER") await run({command:"tenantScheduleEnd"},403);
@@ -637,6 +653,7 @@ async function checkBusiness(options) {
   await checkIndependent(options);
   await checkTenants(options);
   await checkReservations(options);
+  await checkMileage(options);
   console.log("PASS seven business roles / restricted writes / mobile and desktop");
 }
 

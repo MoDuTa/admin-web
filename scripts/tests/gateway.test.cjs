@@ -295,3 +295,45 @@ test("기존 지자체 정보 수정·등록·활성화와 다른 업무의 오�
     await assert.rejects(gateway({method,path}),{message,code:"TNT_INVALID_INPUT",status:400});
   }
 });
+
+test("마일리지 명세의 400·403·409는 조회와 저장에 맞는 안내만 반환하고 내부 오류 원문은 노출하지 않는다", async t => {
+  setup(t);
+  const scenarios = [
+    [400,"MIL_INVALID_REQUEST","조회 조건","GET"],
+    [400,"MIL_INVALID_REQUEST","저장할 입력값"],
+    [400,"MIL_RULE_RANGE_INVALID","지급 기준"],
+    [400,"MIL_PERIOD_INVALID","회계연도","GET"],
+    [400,"MIL_BUDGET_AMOUNT_INVALID","정수"],
+    [400,"MIL_TARGET_MONTH_INVALID","당월"],
+    [400,"MIL_FISCAL_YEAR_INVALID","올해"],
+    [403,"MIL_FORBIDDEN","조회 권한","GET"],
+    [403,"MIL_FORBIDDEN","변경 권한"],
+    [409,"MIL_RULE_CHANGED","지급 기준을 먼저"],
+    [409,"MIL_TENANT_ENDED","종료"],
+    [409,"MIL_BUDGET_BELOW_PAID","이미 지급"],
+    [409,"MIL_BUDGET_NOT_READY","준비"],
+    [409,"MIL_UNALLOCATED_EXCEEDED","미배정"],
+    [409,"MIL_BUDGET_CHANGED","예산을 먼저"],
+    [409,"MIL_UNKNOWN","다시 조회"],
+  ];
+  for (const [status,code,hint,method="PUT"] of scenarios) {
+    globalThis.fetch.mock.mockImplementation(async () => Response.json({code,message:"internal detail"},{status}));
+    const path = "/central/mileage/" + (code.startsWith("MIL_RULE") ? "rules" : "budgets");
+    await assert.rejects(gateway({method,path}), e => e.code===code && e.status===status &&
+      e.message.includes(hint) && !e.message.includes("internal detail"));
+  }
+});
+
+test("마일리지 BFF는 200과 요청에 맞는 내용만 전달하고 잘못된 성공 응답은 결과 재확인으로 처리한다", () => {
+  const { checkedMileage } = require("../../src/lib/admin/mileage.ts");
+  const malformed = {status:502,code:"ADMIN_RESPONSE"};
+  const data = {fiscalYear:2099,totalBudget:"9007199254740993",changeType:"REGISTER",remainingBudget:"9007199254740993",
+    unallocatedRemaining:null,isAllocationStarted:false};
+  const body = {fiscalYear:2099,totalBudget:data.totalBudget,expectedTotalBudget:null};
+  const valid = {httpStatus:200,data};
+  assert.deepEqual(checkedMileage("mileageAnnualSave",{body},valid),valid);
+  assert.throws(()=>checkedMileage("mileageAnnualSave",{body},{data,httpStatus:201}),malformed);
+  assert.throws(()=>checkedMileage("mileageAnnualSave",{body:{...body,totalBudget:"9007199254740992"}},valid),malformed);
+  for (const command of ["mileageRules","mileageRulesSave","mileageBudgets","mileageBudgetAdjust","mileageUnknown"])
+    assert.throws(()=>checkedMileage(command,{body},valid),malformed);
+});

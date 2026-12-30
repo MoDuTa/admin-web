@@ -24,11 +24,11 @@
 .live .table-scroll { max-width: 100%; overflow-x: auto; }
 .live .toolbar > h2 { align-self: center; margin-bottom: 0; }
 .live .pages { align-items: center; justify-content: flex-end; font-variant-numeric: tabular-nums; }
-.live .page-totals { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; margin-block: 20px; }
-.live .page-totals > div { display: grid; align-content: space-between; gap: 6px; padding: 16px; border-radius: 12px; border: 1px solid #d8e3dc; }
-.live .page-totals > div:first-child { color: white; background: #124b40; border-color: #124b40; }
-.live .page-totals dt { font-size: 13px; font-weight: 550; }
-.live .page-totals dd { font-size: clamp(18px,2vw,24px); letter-spacing: -.03em; font-weight: 700; font-variant-numeric: tabular-nums; }
+.live .page-totals, .live .mileage-stats { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; margin-block: 20px; }
+.live .page-totals > div, .live .mileage-stats > div { display: grid; align-content: space-between; gap: 6px; padding: 16px; border-radius: 12px; border: 1px solid #d8e3dc; }
+.live .page-totals > div:first-child, .live .mileage-stats > div:first-child { color: white; background: #124b40; border-color: #124b40; }
+.live .page-totals dt, .live .mileage-stats span { font-size: 13px; font-weight: 550; }
+.live .page-totals dd, .live .mileage-stats strong { font-size: clamp(18px,2vw,24px); letter-spacing: -.03em; font-weight: 700; font-variant-numeric: tabular-nums; }
 .live .state-tag { display: inline-block; background: #eef2f0; color: #425e53; padding: 3px 9px; border-radius: 6px; font-size: 12px; font-weight: 650; white-space: nowrap; }
 .live .state-tag:is([data-state=ACTIVE],[data-state=ACCEPTED],[data-state=SELLING]) { background: #e2f6ee; color: #04634f; }
 .live .state-tag:is([data-state=PENDING],[data-state=READY],[data-state=PLANNED],[data-state=STOPPING]) { background: #fff1d8; color: #884e0e; }
@@ -44,8 +44,8 @@
 .live dialog .dialog-title { position: sticky; inset-block-start: -24px; z-index: 1; background: white; margin: -4px 0 0; padding-block: 12px; border-bottom: 1px solid #e1e9e4; }
 .live dialog::backdrop { background: #102c2766; }
 @media(max-width: 620px) {
-  .live .page-totals { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
-  .live .page-totals > div { padding: 12px; }
+  .live .page-totals, .live .mileage-stats { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  .live .page-totals > div, .live .mileage-stats > div { padding: 12px; }
   .live dialog { padding: 16px; }
   .live dialog .dialog-title { inset-block-start: -16px; }
   .live .toolbar > label { flex: 1 1 100%; }
@@ -53,6 +53,25 @@
   .live .pages { justify-content: flex-start; }
   .live table { min-width: 520px; }
   .live .panel { overflow-x: auto; }
+}
+.live .mileage-stats > div:not(:first-child) { min-width: 0; background: white; }
+.live .mileage-stats strong { line-height: 1.25; }
+.live .points { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.live .budget-tenants td { white-space: nowrap; }
+.live .budget-tenants small { display: block; font-size: 12px; color: #576d63; }
+.live .budget-filters select { max-width: 225px; }
+.live .budget-filters input[type=number] { width: 96px; }
+.live .budget-filters span:empty { display: none; }
+@media(min-width: 900px) {
+  .live .mileage-stats:has(> div:nth-child(5)) { grid-template-columns: repeat(5,minmax(0,1fr)); }
+}
+@media(max-width: 899px) {
+  .live .mileage-stats { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .live .mileage-stats:has(> div:nth-child(5)) > div:first-child { grid-column: 1 / -1; }
+}
+@media(max-width: 620px) {
+  .live .budget-filters > label { flex: 1 1 134px; }
+  .live .budget-filters :is(select,input[type=number]) { width: 100%; max-width: 100%; }
 }
 .live .map-filters { margin-top: 0; }
 .live .map-filters label:first-child { flex: 1 1 190px; }
