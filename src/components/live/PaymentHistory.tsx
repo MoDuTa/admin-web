@@ -70,7 +70,8 @@ function Details({ entry, close }: { entry: Entry; close: () => void }) {
       "마일리지 복구액": points(entry.mileageRestoreAmount), ...common,
       "환불 접수 시각": time(entry.acceptedAt), "완료 시각": time(entry.completedAt),
     } : {
-      "결제 번호": <Identifier label="결제 번호" value={entry.paymentId}/>, "회원 번호": entry.userId,
+      "결제 번호": <Identifier label="결제 번호" value={entry.paymentId}/>,
+      "회원 번호": <Identifier label="회원 번호" value={entry.userId}/>,
       "원 업무 종류": sources[entry.sourceType], "항목 종류": items[entry.itemType],
       "항목 수": entry.itemCount.toLocaleString("ko-KR") + "건", "결제 금액": won(entry.amount),
       "카드 결제액": won(entry.cardAmount), "마일리지 사용액": points(entry.mileageAmount), ...common,
@@ -124,7 +125,8 @@ function Transactions({ entries, tab }: { entries: Entry[]; tab: Tab }) {
         })}</tbody>
       </table>
     </div>
-    {selected && <Details entry={selected} close={() => select(undefined)}/>}
+    {selected && <Details key={"refundId" in selected ? selected.refundId : selected.paymentId}
+      entry={selected} close={() => select(undefined)}/>}
   </>;
 }
 
