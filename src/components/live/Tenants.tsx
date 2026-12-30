@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { roles, validTenant, type Profile, type Role } from "@/lib/admin/access";
+import { validTenant, type Profile } from "@/lib/admin/access";
 import { call, requestId, RequestError } from "@/lib/admin/client";
 import { uuid7 } from "@/lib/admin/commands";
 import { tenantActions, tenantForm, pastRecords, statuses, type ActivationRetry, type Comparison, type Tenant, type TenantDetail } from "@/lib/admin/tenants";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Credential, date, Dialog, Facts, uncertain, useMutation, usePages, useRead, values, type Issued } from "./AccountParts";
+import { TenantHistory, useTenantHistory } from "./TenantHistory";
 import { TenantReservations } from "./TenantReservations";
 import { ActivationTools, TenantWorkspace } from "./TenantRequests";
 
@@ -21,26 +22,9 @@ const labels: Record<string, string> = {
 const bounds = { southLatitude: "남쪽 위도", northLatitude: "북쪽 위도", westLongitude: "서쪽 경도", eastLongitude: "동쪽 경도" } as const;
 const label = (code: string) => Object.hasOwn(labels, code) ? labels[code] : code;
 
-type HistoryRow = {
-  historyId: number; createdAt: string; actorRole: string; operationType: string;
-  documentNo?: string; reason?: string; afterValue?: { result?: string };
-};
-
 function History({ profile, tenantId }: { profile: Profile; tenantId: string }) {
-  const { data, feedback, controls } = usePages<HistoryRow>(profile, profile.tenantId ? "ownTenantHistory" : "tenantHistory", { tenantId });
-  return <>
-    <h3>작업 이력</h3>
-    {feedback ?? (data?.length ? <Table>
-      <TableHeader><TableRow><TableHead>일시</TableHead><TableHead>작업</TableHead><TableHead>처리 주체</TableHead>
-        <TableHead>문서·사유</TableHead></TableRow></TableHeader>
-      <TableBody>{data.map(item => <TableRow key={item.historyId}>
-        <TableCell>{date(item.createdAt)}</TableCell><TableCell>{label(item.operationType)}</TableCell>
-        <TableCell>{Object.hasOwn(roles, item.actorRole) ? roles[item.actorRole as Role] : label(item.actorRole)}</TableCell>
-        <TableCell>{item.documentNo ?? item.reason ?? item.afterValue?.result ?? "—"}</TableCell>
-      </TableRow>)}</TableBody>
-    </Table> : <p className="muted">작업 이력이 없습니다.</p>)}
-    {controls}
-  </>;
+  const history = useTenantHistory(profile, tenantId);
+  return <TenantHistory history={history} />;
 }
 
 function Representative({ profile, tenantId }: { profile: Profile; tenantId: string }) {
@@ -78,7 +62,7 @@ function Details({ profile, tenantId, edit, issue, submitting, setSubmitting, ac
   </div>;
   if (reservations) return active && <div className="tenant-reservations">
     {tabs}
-    <TenantReservations profile={profile} tenantId={tenantId} listChanged={listChanged} setSubmitting={setSubmitting} />
+    <TenantReservations key={profile.context + ":" + tenantId} profile={profile} tenantId={tenantId} listChanged={listChanged} setSubmitting={setSubmitting} />
   </div>;
   if (feedback) return feedback;
   if (!data || data.tenantId !== tenantId || !data.mapBounds || !data.flags || !Array.isArray(data.availableActions)) {

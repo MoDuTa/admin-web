@@ -41,7 +41,6 @@ const messages: Record<string, string> = {
 };
 
 const reservationErrors: Record<string, string> = {
-  TNT_INVALID_INPUT: "예약 사유와 적용 시각 등 입력 내용을 확인해 주세요.",
   TNT_DOCUMENT_REQUIRED: "공문 문서번호와 접수일을 입력해 주세요.",
   TNT_CONFIRM_TEXT_MISMATCH: "확인 문구에 대상 지자체 번호를 정확히 입력해 주세요.",
   TNT_EFFECTIVE_AT_TOO_EARLY: "적용 시각이 너무 이릅니다. 시각을 다시 지정해 주세요.",
@@ -52,6 +51,22 @@ const reservationErrors: Record<string, string> = {
   TNT_TENANT_SCOPE_DENIED: "소속 지자체의 운영 정보만 확인할 수 있습니다.",
   TNT_FORBIDDEN: "이 지자체의 예약을 변경할 권한이 없습니다.",
 };
+
+function tenantReadError(code: string, history: boolean) {
+  if (code === "TNT_INVALID_INPUT") return history
+    ? "작업 이력 조회 조건을 확인하고 첫 페이지부터 다시 조회해 주세요."
+    : "조회할 지자체 번호를 확인하고 최신 정보를 다시 조회해 주세요.";
+  if (code === "TNT_TENANT_SCOPE_DENIED") return "소속 지자체의 운영 정보만 조회할 수 있습니다.";
+  if (code === "TNT_FORBIDDEN") return "이 지자체의 운영 정보를 조회할 권한이 없습니다.";
+  if (code === "TNT_TENANT_NOT_FOUND") return "지자체를 찾을 수 없습니다. 대상을 확인하고 다시 조회해 주세요.";
+}
+
+function reservationError(code: string, path: string) {
+  if (code !== "TNT_INVALID_INPUT") return Object.hasOwn(reservationErrors, code) ? reservationErrors[code] : undefined;
+  if (path.endsWith("/cancellations")) return "취소할 예약과 취소 사유를 확인해 주세요.";
+  if (path.endsWith("/replacements")) return "교체할 예약과 새 적용 시각, 교체 사유를 확인해 주세요.";
+  return "예약 사유와 적용 시각 등 입력 내용을 확인해 주세요.";
+}
 
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, detail?: string,
@@ -153,8 +168,9 @@ export async function gateway(spec: RequestSpec, token?: string, timeoutMs = GAT
     const raw = await response.text();
     let result: unknown;
     try { result = JSON.parse(raw); } catch { if (response.ok) malformed(); }
-    const detailRead = method === "GET" && /^\/(?:admin|central)\/tenant\/tenants\/\d{3}$/.test(path);
-    const historyRead = method === "GET" && path.split("?")[0].endsWith("/operation-histories");
+    const route = path.split("?")[0];
+    const detailRead = method === "GET" && /^\/(?:admin|central)\/tenant\/tenants\/\d{3}$/.test(route);
+    const historyRead = method === "GET" && /^\/(?:admin|central)\/tenant\/tenants\/\d{3}\/operation-histories$/.test(route);
     if (!response.ok) {
       const err = object(result) ? result : {};
       const code = typeof err.code === "string" && /^[A-Z0-9_]{2,80}$/.test(err.code) ? err.code : "ADMIN_HTTP";
@@ -163,12 +179,12 @@ export async function gateway(spec: RequestSpec, token?: string, timeoutMs = GAT
       const id = typeof err.requestId === "string" && /^[\w-]{1,80}$/.test(err.requestId) ? err.requestId : undefined;
       const retry = Number(response.headers.get("Retry-After"));
       const regional = regionMessage(response.status, code, !!tenantId && path.startsWith("/central/"));
-      const reservation = /\/(?:pause|end)-reservations(?:\/|$)/.test(path);
+      const reservation = method === "POST" &&
+        /^\/(?:admin|central)\/tenant\/tenants\/\d{3}\/(?:pause|end)-reservations(?:\/|$)/.test(route);
       const earliest = reservation && code === "TNT_EFFECTIVE_AT_TOO_EARLY" && response.status === 409 &&
         object(err.details) && validReservationTime(err.details.earliestEffectiveAt) ? err.details.earliestEffectiveAt : undefined;
-      const safeMessage = reservation || detailRead || historyRead
-        ? Object.hasOwn(reservationErrors, code) ? reservationErrors[code] : undefined
-        : detail;
+      const safeMessage = detailRead || historyRead ? tenantReadError(code, historyRead)
+        : reservation ? reservationError(code, route) : detail;
       throw new ApiError(response.status, code, regional ?? safeMessage, id,
         Number.isSafeInteger(retry) && retry > 0 ? retry : undefined, earliest);
     }

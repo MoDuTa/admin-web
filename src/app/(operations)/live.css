@@ -132,9 +132,26 @@
 .live .reservation-card h3 { margin: 0 0 12px; }
 .live .reservation-card .muted { font-size: 13px; margin: 6px 0 12px; }
 .live .reservation-card .toolbar { margin-bottom: 0; gap: 8px; }
-.live .reservation-card :is(th,td) { white-space: normal; padding: 10px 8px; min-width: 70px; }
-.live .reservation-card :is(td,th):nth-child(5) { min-width: 104px; }
-.live .reservation-card td:first-child { width: 104px; }
+.live .reservation-impact { margin: 12px 0; padding: 12px 14px; border-radius: 8px; background: #edf6f2; color: #214b40; }
+.live :is(.reservation-warning,.reservation-impact) p + p { margin-top: 6px; }
+.live .tenant-history { min-width: 0; table-layout: fixed; }
+.live .tenant-history :is(th,td) { padding: 12px 8px; white-space: normal; vertical-align: top; }
+.live .tenant-history :is(th,td):first-child { width: 24%; }
+.live .tenant-history :is(th,td):last-child { width: 29%; }
+.live .tenant-history td:nth-child(2) p { margin-top: 6px; }
+.live .tenant-history time { display: block; font-variant-numeric: tabular-nums; }
+.live .tenant-history .muted { margin: 3px 0 0; }
+.live .history-numbers { display: flex; flex-wrap: wrap; gap: 4px 12px; color: #075c4d; }
+.live .tenant-history td:nth-child(2) p span { color: #576d63; font-size: 12px; }
+@media (max-width: 600px) {
+  .live .tenant-history thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .live .tenant-history :is(tbody,tr,td) { display: block; }
+  .live .tenant-history tr { padding: 12px 0; border-bottom: 1px solid #d8e3dc; }
+  .live table.tenant-history tr td:nth-child(n) { width: auto; padding: 3px 0; border: 0; }
+  .live .tenant-history td:first-child time::before { content: "처리 시각 · "; }
+  .live .tenant-history td:first-child { font-size: 12px; color: #576d63; }
+  .live .tenant-history td:nth-child(2) { border-radius: 8px; background: #f6faf8; }
+}
 .live .reservation-facts { margin-bottom: 14px; }
 .live .reservation-facts div { display: grid; grid-template-columns: 78px 1fr; gap: 8px; padding: 11px 0; border-bottom: 1px solid #e1e9e4; }
 .live .reservation-facts dt { color: #586e64; }

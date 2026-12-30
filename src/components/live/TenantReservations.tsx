@@ -2,49 +2,33 @@
 
 import { useEffect, useRef, useState } from "react";
 import { CalendarClock, CalendarX2, RefreshCw } from "lucide-react";
-import { roles, type Profile, type Role } from "@/lib/admin/access";
+import type { Profile } from "@/lib/admin/access";
 import { call, RequestError } from "@/lib/admin/client";
 import { statuses, type TenantDetail } from "@/lib/admin/tenants";
 import {
   matchesReservationRead, reservationActions, reservationRequest, reservationResult, validReservationState, validReservationTime,
+  readCheckpoint, reservationCheckpoint, reservationOrigin, type Reservation, type ReservationCheckpoint,
   type ReservationAction, type ReservationResult,
 } from "@/lib/admin/tenant-reservations";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Facts, uncertain, useMutation, usePages, useRead } from "./AccountParts";
+import type { TenantHistoryRow } from "@/lib/admin/tenant-history";
+import { instant, roleName, TenantHistory, useTenantHistory } from "./TenantHistory";
+import { Facts, uncertain, useMutation, useRead } from "./AccountParts";
 
 type Props = {
   profile: Profile; tenantId: string; listChanged?: () => void; setSubmitting: (busy: boolean) => void;
 };
-type RecordRow = {
-  historyId: number; operationType: string; actorRole: string; createdAt: string; changeNo?: number;
-  reservationNo?: number; documentNo?: string; receivedOn?: string; reason?: string;
-};
 type Outcome =
   | { kind: "success"; message: string; result: ReservationResult }
-  | { kind: "unknown"; version: number; number?: number }
+  | ReservationCheckpoint
   | { kind: "conflict"; message: string };
 
-const events: Record<string, string> = {
-  REGISTER: "지자체 등록", PREPARE: "준비 전환", ACCEPT: "요청 수락", REJECT: "요청 반려",
-  SUBMIT: "요청 제출", WITHDRAW: "요청 취소", INVALIDATE: "요청 무효화", EDIT: "정보 수정",
-  SCHEDULE: "예약 등록", REPLACE: "예약 교체", CANCEL: "예약 취소", APPLY: "상태 적용",
-  ISSUE: "계정 발급", CLEANUP: "정리 완료", JOB_REQUEST: "인프라 요청", JOB_RESULT: "인프라 결과",
-};
 const targetName = (action: ReservationAction) => action.endsWith("_END") ? "운영 종료" : "운영 중지";
 const verb = (action: ReservationAction) => action.startsWith("SCHEDULE") ? "등록" : action.startsWith("REPLACE") ? "교체" : "취소";
 const actionTitle = (action: ReservationAction) => targetName(action) + " 예약 " + verb(action);
-const roleName = (role: string) => Object.hasOwn(roles, role) ? roles[role as Role] : role === "SYSTEM" ? "시스템" : "—";
-const instant = (time: string) => new Date(time).toLocaleString("ko-KR", {
-  timeZone: "Asia/Seoul", dateStyle: "medium", timeStyle: "medium", hour12: false,
-}) + (time.match(/\.\d+/)?.[0].replace(/0+$/, "").replace(/^\.$/, "") ?? "") + " KST";
 
-// Keep only the version and old reservation number in this session's tab.
-// A lost reply cannot be attributed to the current user by reading a newer version.
 function readPending(key: string): Outcome | undefined {
   try {
-    const entry = JSON.parse(sessionStorage.getItem(key) ?? "null");
-    if (entry?.kind === "unknown" && Number.isSafeInteger(entry.version) &&
-        (entry.number === undefined || Number.isSafeInteger(entry.number))) return entry;
+    return readCheckpoint(JSON.parse(sessionStorage.getItem(key) ?? "null"));
   } catch { /* Storage can be disabled. The open panel still holds the outcome. */ }
 }
 
@@ -82,7 +66,7 @@ export function TenantReservations(props: Props) {
     {outcome?.kind === "conflict" && <p role="alert">{outcome.message} 최신 상세와 작업 이력을 확인해 주세요.</p>}
     {outcome?.kind === "unknown" && <div role="alert">
       <strong>처리 결과 확인 필요</strong>
-      <p>요청 전 버전 {outcome.version} · {outcome.number ? "예약 번호 " + outcome.number : "기존 예약 없음"}</p>
+      <p>요청 전 최신 변경 번호 <b>{outcome.latestChangeNo ?? "미확인"}</b> · 요청 전 버전 {outcome.version} · {outcome.number ? "예약 번호 " + outcome.number : "기존 예약 없음"}</p>
       <p>다른 관리자의 변경일 수 있습니다. 최신 운영 상태와 작업 이력을 대조한 후 다음 작업을 진행해 주세요.</p>
     </div>}
     <ReservationView key={revision} {...props} outcome={outcome} completed={completed} storageKey={key}
@@ -114,10 +98,39 @@ function useDue(effectiveAt?: string, clock?: () => number) {
   return past;
 }
 
+function Impact({ ending }: { ending: boolean }) {
+  return <div className={ending ? "reservation-warning" : "reservation-impact"}>
+    <p>적용 시각부터 새 대여와 이용권 구매가 제한됩니다. 반납, 미납 결제, 환불은 계속할 수 있습니다.</p>
+    {ending ? <>
+      <p>종료 시 정책 저장, 계정 관리, 자산 등록이 제한됩니다. 자산 등록 제한은 종료 예정 시각부터 시작됩니다.</p>
+      <strong>운영 재개를 요청할 수 없습니다.</strong>
+    </> : <p>운영을 재개하려면 지자체 대표가 요청하고 행안부가 수락해야 합니다.</p>}
+  </div>;
+}
+
+// The parent keys this component by session, tenant and current reservation.
+// Retain only the matching display fields while the history cursor changes.
+function Source({ reservation, rows, local }: { reservation: Reservation; rows?: TenantHistoryRow[]; local: boolean }) {
+  const [source, setSource] = useState<ReturnType<typeof reservationOrigin>>();
+  if (!source && rows) {
+    const match = reservationOrigin(reservation, rows);
+    if (match) setSource(match);
+  }
+  if (!source) return null;
+  return <>
+    <div><dt>등록 주체</dt><dd><span>{roleName(source.actorRole)}</span>
+      {local && source.actorRole === "CENTRAL_MASTER" &&
+        <p className="muted">행안부가 등록한 예약은 소속 지자체에서 변경할 수 없습니다.</p>}
+    </dd></div>
+    {(source.documentNo || source.receivedOn) && <div><dt>공문</dt><dd>{source.documentNo}
+      {source.receivedOn && <p>{source.receivedOn} 접수</p>}</dd></div>}
+  </>;
+}
+
 function ReservationView({ profile, tenantId, outcome, completed, setSubmitting, storageKey }: ViewProps) {
   const local = !!profile.tenantId;
   const { data, feedback, clock } = useRead<TenantDetail>(profile, local ? "ownTenant" : "tenantDetail", { params: { tenantId } });
-  const history = usePages<RecordRow>(profile, local ? "ownTenantHistory" : "tenantHistory", { tenantId });
+  const history = useTenantHistory(profile, tenantId);
   const [action, choose] = useState<ReservationAction>();
   const controls = useRef<HTMLDivElement>(null);
   const due = useDue(data && validReservationState(data) ? data.reservation?.effectiveAt : undefined, clock);
@@ -125,27 +138,20 @@ function ReservationView({ profile, tenantId, outcome, completed, setSubmitting,
   if (!data || data.tenantId !== tenantId || typeof data.tenantName !== "string" || !data.tenantName.trim() ||
       !validReservationState(data) || !Array.isArray(data.availableActions) || !clock ||
       (outcome?.kind === "success" && !matchesReservationRead(data, outcome.result)) ||
-      (outcome?.kind === "unknown" && data.version < outcome.version)) {
+      (outcome?.kind === "unknown" && (data.version < outcome.version ||
+        (outcome.latestChangeNo !== undefined && data.latestChangeNo < outcome.latestChangeNo)))) {
     return <p role="alert">최신 운영 정보를 확인할 수 없습니다. 운영 상태를 새로고침해 주세요.</p>;
   }
   const current = data.reservation;
-  const rows = history.data?.every(item => Number.isSafeInteger(item.historyId) && validReservationTime(item.createdAt) &&
-    typeof item.operationType === "string" && typeof item.actorRole === "string" &&
-    (item.documentNo == null || typeof item.documentNo === "string") && (item.reason == null || typeof item.reason === "string") &&
-    (item.receivedOn == null || typeof item.receivedOn === "string") &&
-    (item.changeNo == null || Number.isSafeInteger(item.changeNo)) &&
-    (item.reservationNo == null || Number.isSafeInteger(item.reservationNo))) ? history.data : undefined;
-  const source = current && rows?.find(item => item.reservationNo === current.reservationNo &&
-    item.changeNo === current.reservationNo && ["SCHEDULE", "REPLACE"].includes(item.operationType));
-  const blocked = local && source?.actorRole === "CENTRAL_MASTER";
-  const actions = due || blocked || outcome?.kind === "unknown" ? [] : reservationActions(profile, data, clock());
+  const { rows } = history;
+  const actions = due || outcome?.kind === "unknown" ? [] : reservationActions(profile, data, clock());
   const readonly = profile.roleCode.endsWith("_GENERAL");
 
   return <>
     <header className="reservation-header">
       <h3>{data.tenantName} · {tenantId}</h3>
       <span>현재 상태 <span className="state-tag" data-state={data.operationStatus}>{statuses[data.operationStatus as keyof typeof statuses]}</span></span>
-      <span>현재 적용 번호 <b>{data.appliedNo}</b></span><span>최신 변경 번호 <b>{data.latestChangeNo}</b></span>
+      <span>현재 적용 번호 <b>{data.appliedNo}</b></span><span>현재 최신 변경 번호 <b>{data.latestChangeNo}</b></span>
     </header>
     <div className="reservation-layout">
       <section className="reservation-card" aria-label="예약 현황">
@@ -156,24 +162,28 @@ function ReservationView({ profile, tenantId, outcome, completed, setSubmitting,
               {current.targetStatus === "ENDED" ? "운영 종료" : "운영 중지"} 예정</span></dd></div>
             <div><dt>예약 번호</dt><dd>{current.reservationNo} · 예약됨</dd></div>
             {current.previousReservationNo && <div><dt>이전 예약</dt><dd>{current.previousReservationNo}</dd></div>}
-            <div><dt>적용 시각</dt><dd>{instant(current.effectiveAt)}</dd></div>
+            <div><dt>적용 예정 시각</dt><dd>{instant(current.effectiveAt)}</dd></div>
             <div><dt>예약 사유</dt><dd>{current.reason}</dd></div>
-            {source && <div><dt>등록 주체</dt><dd>{roleName(source.actorRole)}</dd></div>}
-            {source?.documentNo && <div><dt>공문</dt><dd>{source.documentNo} · {source.receivedOn} 접수</dd></div>}
+            <Source key={current.reservationNo} reservation={current} rows={rows} local={local} />
           </dl>
-          {due ? <p role="alert">적용 예정 시각이 지났습니다. 운영 상태를 새로고침해 실제 적용 여부를 확인해 주세요.</p>
-            : <p className="muted">적용 전까지 현재 상태가 유지됩니다. 다른 종류를 예약하려면 기존 예약을 먼저 취소해 주세요.</p>}
+          {due ? <div role="alert">
+            <strong>적용 예정 시각이 지났습니다.</strong>
+            <p>새 대여와 이용권 구매는 적용 시각부터 제한됩니다.</p>
+            {current.targetStatus === "ENDED" && <p>자산 등록도 종료 예정 시각부터 제한됩니다.</p>}
+            <p>운영 상태를 새로고침해 반영 여부를 확인해 주세요.</p>
+          </div> : !action && <>
+            <Impact ending={current.targetStatus === "ENDED"} />
+            {!local && actions.some(name => name.startsWith("CANCEL")) &&
+              <p className="muted">다른 종류를 예약하려면 적용 전에 기존 예약을 취소해 주세요.</p>}
+          </>}
         </> : <p className="muted">등록된 예약이 없습니다.</p>}
         {data.operationStatus === "ENDED" ? <p className="muted">운영이 종료된 지자체입니다.</p>
           : readonly ? <p className="muted">조회 전용 계정입니다. 예약을 변경할 권한이 없습니다.</p>
-          : blocked && !due ?
-            <p className="muted">행안부가 등록한 예약은 소속 지자체에서 변경할 수 없습니다. 현재 변경 가능한 작업이 없습니다.</p>
           : !actions.length && outcome?.kind !== "unknown" && !due && <p className="muted">현재 변경 가능한 작업이 없습니다.</p>}
         {!action && <div className="toolbar" ref={controls}>
           {actions.map(name => <button key={name} data-operation={name} className={name.endsWith("_END") ? "reservation-end" : ""}
             onClick={() => { completed(); choose(name); }}>{actionTitle(name)}</button>)}
         </div>}
-        {current?.targetStatus === "PAUSED" && <p className="muted">중지 후 재개는 지자체 대표가 요청하고 행안부가 수락합니다.</p>}
       </section>
       {action ? <ReservationForm action={action} profile={profile} row={data} clock={clock}
         expired={!actions.includes(action)} storageKey={storageKey} completed={completed} setSubmitting={setSubmitting}
@@ -182,20 +192,8 @@ function ReservationView({ profile, tenantId, outcome, completed, setSubmitting,
           requestAnimationFrame(() => controls.current?.querySelector<HTMLButtonElement>('[data-operation="' + action + '"]')?.focus());
         }} /> :
         <section className="reservation-card" aria-label="운영 예약 작업 이력">
-          <h3>작업 이력</h3>
-          {history.feedback ?? (!rows ? <p role="alert">작업 이력을 확인할 수 없습니다. 다시 조회해 주세요.</p> : rows.length ?
-            <Table>
-              <TableHeader><TableRow>{["시각 (KST)", "작업", "처리 주체", "예약 번호", "사유", "공문"].map(t => <TableHead key={t}>{t}</TableHead>)}</TableRow></TableHeader>
-              <TableBody>{rows.map(row => <TableRow key={row.historyId}>
-                <TableCell>{instant(row.createdAt).replace(" KST", "")}</TableCell>
-                <TableCell>{Object.hasOwn(events, row.operationType) ? events[row.operationType] : "기타 변경"}</TableCell>
-                <TableCell>{roleName(row.actorRole)}</TableCell>
-                <TableCell>{row.reservationNo ?? "—"}{row.changeNo && <p className="muted">변경 {row.changeNo}</p>}</TableCell><TableCell>{row.reason ?? "—"}</TableCell>
-                <TableCell>{row.documentNo ?? "—"}{row.receivedOn && <p>{row.receivedOn} 접수</p>}</TableCell>
-              </TableRow>)}</TableBody>
-            </Table> : <p className="muted">작업 이력이 없습니다.</p>)}
-          {history.controls}
-          {outcome?.kind === "unknown" && rows && (rows.length
+          <TenantHistory history={history} />
+          {outcome?.kind === "unknown" && rows && (rows.some(row => row.actorRole && row.createdAt)
             ? <button className="primary" onClick={() => completed()}>조회 결과 확인</button>
             : <p role="alert">작업 이력을 다시 조회한 뒤 처리 결과를 확인해 주세요.</p>)}
         </section>}
@@ -248,7 +246,7 @@ function ReservationForm({ profile, row, action, back, clock, expired, storageKe
       return;
     }
     const { command, params, body } = review;
-    const marker: Outcome = { kind: "unknown", version: row.version, number: row.reservation?.reservationNo };
+    const marker = reservationCheckpoint(row);
     const controller = new AbortController();
     writing.current = controller;
     setSubmitting(true);
@@ -281,8 +279,10 @@ function ReservationForm({ profile, row, action, back, clock, expired, storageKe
     <h3 tabIndex={-1} ref={heading}>{ending ? <CalendarX2 size={18} aria-hidden/> : <CalendarClock size={18} aria-hidden/>}
       {actionTitle(action)}{review && " 확인"}</h3>
     <p className="muted">대상 지자체 · <strong>{row.tenantName} ({row.tenantId})</strong></p>
-    {ending && <p className="reservation-warning">{cancel ? "운영 종료 예정을 취소합니다." :
-      "종료가 적용되면 대기 중인 활성화·재개 요청은 무효가 됩니다. 적용 전까지만 교체하거나 취소할 수 있습니다."}</p>}
+    {!expired && (cancel ? <p className="reservation-warning">
+      {targetName(action)} 예정을 취소합니다. 예약만 취소되며 현재 운영 상태는 바뀌지 않습니다.
+    </p> : <Impact ending={ending} />)}
+    {ending && !cancel && !expired && <p className="muted">종료가 적용되면 대기 중인 활성화·재개 요청은 무효가 됩니다.</p>}
     <form onSubmit={e => {
       e.preventDefault();
       if (expired || pending) return;
@@ -319,7 +319,7 @@ function ReservationForm({ profile, row, action, back, clock, expired, storageKe
           ...(central && { "공문 문서번호": String(review.body.documentNo), "공문 접수일": String(review.body.receivedOn) }),
           ...(ending && { "확인 문구": String(review.body.confirmText) }),
         }} />
-        <p className="muted">확정하면 예약이 변경됩니다. 실제 운영 상태는 적용 결과를 조회해 확인하세요.</p>
+        {!cancel && <p className="muted">확정하면 예약이 접수됩니다. 실제 운영 상태는 적용 결과를 조회해 확인하세요.</p>}
       </>}
       {message && <p role="alert" id={alertId}>{message}</p>}
       {expired && <p role="alert">예약을 변경할 수 없습니다. 운영 상태를 새로고침해 주세요.</p>}

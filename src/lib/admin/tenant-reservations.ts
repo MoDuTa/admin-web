@@ -1,5 +1,6 @@
 import { object, validTenant, type Profile } from "./access";
 import type { Command, Params } from "./commands";
+import type { TenantHistoryRow } from "./tenant-history";
 import type { TenantDetail } from "./tenants";
 
 export type Reservation = {
@@ -39,6 +40,32 @@ export function validReservationTime(value: unknown): value is string {
 function sameInstant(a: string, b: string) {
   const fraction = (value: string) => (value.match(/\.(\d+)/)?.[1] ?? "").padEnd(9, "0");
   return Date.parse(a) === Date.parse(b) && fraction(a) === fraction(b);
+}
+
+export type ReservationCheckpoint = {
+  kind: "unknown"; version: number; latestChangeNo?: number; number?: number;
+};
+
+export function reservationCheckpoint(row: TenantDetail): ReservationCheckpoint {
+  return { kind: "unknown", version: row.version, latestChangeNo: row.latestChangeNo, number: row.reservation?.reservationNo };
+}
+
+export function readCheckpoint(entry: unknown): ReservationCheckpoint | undefined {
+  if (!object(entry) || entry.kind !== "unknown" || !positive(entry.version) ||
+      (entry.number !== undefined && !positive(entry.number))) return;
+  // Tabs opened before the change only have a version. It is not a change number.
+  return { kind: "unknown", version: entry.version, number: entry.number,
+    latestChangeNo: positive(entry.latestChangeNo) ? entry.latestChangeNo : undefined };
+}
+
+// This is display metadata only. Tenant returns the permitted changes in availableActions.
+export function reservationOrigin(current: Reservation, rows: TenantHistoryRow[]) {
+  const row = rows.find(item => item.reservationNo === current.reservationNo && item.changeNo === current.reservationNo &&
+    (item.operationType === "SCHEDULE" || item.operationType === "REPLACE") &&
+    (item.actorRole === "CENTRAL_MASTER" || item.actorRole === "TENANT_MASTER") &&
+    (!item.after?.targetStatus || item.after.targetStatus === current.targetStatus) &&
+    (!item.after?.effectiveAt || sameInstant(item.after.effectiveAt, current.effectiveAt)));
+  if (row) return { actorRole: row.actorRole, documentNo: row.documentNo, receivedOn: row.receivedOn };
 }
 
 function reservationGroup(scope: "own" | "tenant", kind: "Pause" | "End"): Record<string, Command> {
