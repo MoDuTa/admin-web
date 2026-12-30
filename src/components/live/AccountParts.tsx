@@ -58,14 +58,14 @@ export function useRead<T>(profile: Profile, command: string, args: Params, list
   const [attempt, retry] = useState(0);
   const input = JSON.stringify(args);
   const key = JSON.stringify([profile.context, command, input, attempt]);
-  const [result, setResult] = useState<{ key: string; data?: T; error?: string; next?: string | null }>();
+  const [result, setResult] = useState<{ key: string; data?: T; error?: string; next?: string | null; clock?: () => number }>();
   useEffect(() => {
     if (!active) {
       setResult(undefined);
       return;
     }
     const controller = new AbortController();
-    call<T>(profile, command, JSON.parse(input), controller.signal).then(({ data, page }) => {
+    call<T>(profile, command, JSON.parse(input), controller.signal).then(({ data, page, readAt }) => {
       if (controller.signal.aborted) return;
       // ACC-36 returns null when the driver has no stop request.
       if (data == null && !(command === "driverStopResult" && data === null)) throw new Error("조회 결과를 확인할 수 없습니다.");
@@ -73,7 +73,9 @@ export function useRead<T>(profile: Profile, command: string, args: Params, list
         !(page.nextCursor === null || typeof page.nextCursor === "string"))) {
         throw new Error("목록 응답을 확인할 수 없습니다.");
       }
-      setResult({ key, data, next: page?.nextCursor });
+      const received = performance.now();
+      const clock = typeof readAt === "number" ? () => readAt + performance.now() - received : undefined;
+      setResult({ key, data, next: page?.nextCursor, clock });
     }).catch(error => {
       if (!controller.signal.aborted) setResult({ key, error: businessError(error) });
     });
@@ -84,7 +86,7 @@ export function useRead<T>(profile: Profile, command: string, args: Params, list
   const feedback = !current ? <p role="status">조회 중입니다.</p> : current.error
     ? <div className="toolbar"><p role="alert">{current.error}</p><button type="button" onClick={refresh}>다시 시도</button></div>
     : null;
-  return { data: current?.data, next: current?.next, feedback, refresh };
+  return { data: current?.data, next: current?.next, clock: current?.clock, feedback, refresh };
 }
 
 export function usePages<T>(profile: Profile, command: string, params?: Params["params"], active = true) {

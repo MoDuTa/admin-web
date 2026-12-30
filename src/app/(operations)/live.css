@@ -116,3 +116,49 @@
   .map-canvas { height: clamp(300px,46vh,420px); }
   .map-info { padding: 16px; }
 }
+
+/* C-10 uses the existing tenant dialog and the same panel for local administrators. */
+.live dialog:has(.tenant-reservations) { width: min(94vw,1160px); }
+.live .tenant-reservations { min-width: 0; }
+.tenant-reservations :is(h3,button):has(svg) { display: inline-flex; align-items: center; gap: 7px; }
+.live .reservation-header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; padding: 14px 18px; margin-bottom: 16px;
+  background: #edf6f2; color: #214b40; font-size: 13px; border-radius: 10px;
+}
+.live .reservation-header h3 { margin: 0 auto 0 0; font-size: 18px; letter-spacing: -.4px; }
+.reservation-header :is(b,.state-tag) { margin-left: 6px; font-variant-numeric: tabular-nums; }
+.live .reservation-layout { display: grid; gap: 16px; grid-template-columns: minmax(325px, 36%) minmax(0, 1fr); align-items: start; }
+.live .reservation-card { min-width: 0; border: 1px solid #d8e3dc; border-radius: 12px; padding: clamp(14px,1.5vw,22px); }
+.live .reservation-card h3 { margin: 0 0 12px; }
+.live .reservation-card .muted { font-size: 13px; margin: 6px 0 12px; }
+.live .reservation-card .toolbar { margin-bottom: 0; gap: 8px; }
+.live .reservation-card :is(th,td) { white-space: normal; padding: 10px 8px; min-width: 70px; }
+.live .reservation-card :is(td,th):nth-child(5) { min-width: 104px; }
+.live .reservation-card td:first-child { width: 104px; }
+.live .reservation-facts { margin-bottom: 14px; }
+.live .reservation-facts div { display: grid; grid-template-columns: 78px 1fr; gap: 8px; padding: 11px 0; border-bottom: 1px solid #e1e9e4; }
+.live .reservation-facts dt { color: #586e64; }
+.live .reservation-facts dd { font-weight: 600; }
+.live .reservation-card button { font-size: 13px; }
+.live .reservation-card button[data-operation^=SCHEDULE_PAUSE] { color: #075c4d; border-color: #61a898; }
+.live .reservation-card button.reservation-end, .live .state-tag[data-state=ENDED] { color: #932d22; border-color: #e7b6a9; background: #fff5f0; }
+.live .reservation-card button.reservation-end:hover, .live .reservation-card button.reservation-end.confirm { color: #fff; background: #9d3125; border-color: #9d3125; }
+.live .reservation-warning { margin: 10px 0; padding: 12px 14px; border-radius: 8px; color: #852b20; background: #fff1ea; }
+.live .reservation-card fieldset > label { margin-top: 12px; }
+.live .reservation-card textarea { resize: vertical; }
+.live .reservation-time { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 12px 0; }
+.live .reservation-time legend { font-weight: 600; font-size: 13px; }
+.live .reservation-time label { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.live .reservation-card form .toolbar { justify-content: flex-end; }
+@media (max-width: 1040px) {
+  .live .reservation-layout { grid-template-columns: minmax(0,1fr); }
+  .live .reservation-header h3 { flex-basis: 100%; }
+  .live .reservation-header { column-gap: 14px; }
+}
+@media (max-width: 560px) {
+  .live .tenant-reservations .toolbar { gap: 6px; }
+  .live .tenant-reservations button { font-size: 13px; padding: 8px 10px; }
+  .live .reservation-header, .live .reservation-card { padding: 12px; }
+  .live .reservation-facts div { grid-template-columns: 64px 1fr; font-size: 13px; }
+  .live .reservation-card .fields { grid-template-columns: minmax(0,1fr); }
+}

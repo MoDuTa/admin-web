@@ -1,4 +1,5 @@
 import { central, local, object, validTenant, type Profile } from "./access";
+import { reservationCommands, type Reservation } from "./tenant-reservations";
 import { uuid7, type Command, type Params } from "./commands";
 
 const list = "/central/tenant/tenants";
@@ -54,6 +55,7 @@ function page({query = {}}: Params) {
 }
 
 export const tenantCommands: Record<string, Command> = {
+  ...reservationCommands,
   ownTenant: { roles: local, method: "GET", path: own },
   ownTenantHistory: { roles: local, method: "GET", path: own + "/operation-histories", query: paging, validate: page },
   tenantList: { roles: central, method: "GET", path: list, query: [...paging, "operationStatus", "hasPendingRequest", "keyword"], validate: page },
@@ -93,7 +95,7 @@ export type TenantDetail = Tenant & {
   version: number; availableActions: string[]; registrationDocument?: { documentNo: string; receivedOn: string };
   statusReason?: string; deploymentJobId?: string; deploymentFailureReason?: string;
   pendingRequest: { requestId: string; requestType: string; submittedAt: string } | null;
-  reservation?: { targetStatus: string; effectiveAt: string };
+  appliedNo: number; latestChangeNo: number; reservation: Reservation | null;
   flags: Record<string, boolean>;
 };
 
