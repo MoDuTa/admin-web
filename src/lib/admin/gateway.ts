@@ -40,6 +40,26 @@ const messages: Record<string, string> = {
   ADMIN_CONTEXT: "로그인 정보가 변경됐습니다. 다시 접속해 주세요.",
 };
 
+const mileageErrors: Record<string, string> = {
+  MIL_PERIOD_INVALID: "같은 회계연도 안에서 시작 연월과 종료 연월을 확인해 주세요.",
+  MIL_RULE_RANGE_INVALID: "지급 기준과 한도 순서 및 허용 범위를 확인해 주세요.",
+  MIL_RULE_CHANGED: "다른 관리자가 지급 기준을 먼저 변경했습니다. 최신 기준과 이력을 확인해 주세요.",
+  MIL_BUDGET_AMOUNT_INVALID: "금액은 0 이상의 정수로 입력해 주세요.",
+  MIL_TARGET_MONTH_INVALID: "한국 시간 기준 당월만 조정할 수 있습니다. 현재 월을 다시 조회해 주세요.",
+  MIL_FISCAL_YEAR_INVALID: "올해 또는 이후 회계연도의 총예산만 등록·변경할 수 있습니다.",
+  MIL_TENANT_ENDED: "운영이 종료된 지자체의 예산은 조정할 수 없습니다.",
+  MIL_BUDGET_BELOW_PAID: "이미 지급한 금액보다 적게 배정할 수 없습니다. 최신 지급 총액을 확인해 주세요.",
+  MIL_BUDGET_NOT_READY: "지자체 정보나 월 배정이 아직 준비되지 않았습니다. 잠시 후 다시 조회해 주세요.",
+  MIL_UNALLOCATED_EXCEEDED: "미배정 남은 예산이 부족합니다. 최신 잔액을 다시 조회해 주세요.",
+  MIL_BUDGET_CHANGED: "다른 관리자가 예산을 먼저 변경했습니다. 변경 전후 금액을 다시 확인해 주세요.",
+};
+
+function mileageError(code: string, read: boolean) {
+  if (code === "MIL_INVALID_REQUEST") return read ? "마일리지 조회 조건을 확인해 주세요." : "저장할 입력값을 확인해 주세요.";
+  if (code === "MIL_FORBIDDEN") return read ? "마일리지 조회 권한이 없습니다." : "마일리지 변경 권한이 없습니다.";
+  return Object.hasOwn(mileageErrors, code) ? mileageErrors[code] : undefined;
+}
+
 const reservationErrors: Record<string, string> = {
   TNT_DOCUMENT_REQUIRED: "공문 문서번호와 접수일을 입력해 주세요.",
   TNT_CONFIRM_TEXT_MISMATCH: "확인 문구에 대상 지자체 번호를 정확히 입력해 주세요.",
@@ -183,7 +203,8 @@ export async function gateway(spec: RequestSpec, token?: string, timeoutMs = GAT
         /^\/(?:admin|central)\/tenant\/tenants\/\d{3}\/(?:pause|end)-reservations(?:\/|$)/.test(route);
       const earliest = reservation && code === "TNT_EFFECTIVE_AT_TOO_EARLY" && response.status === 409 &&
         object(err.details) && validReservationTime(err.details.earliestEffectiveAt) ? err.details.earliestEffectiveAt : undefined;
-      const safeMessage = detailRead || historyRead ? tenantReadError(code, historyRead)
+      const safeMessage = route.startsWith("/central/mileage/") ? mileageError(code, method === "GET")
+        : detailRead || historyRead ? tenantReadError(code, historyRead)
         : reservation ? reservationError(code, route) : detail;
       throw new ApiError(response.status, code, regional ?? safeMessage, id,
         Number.isSafeInteger(retry) && retry > 0 ? retry : undefined, earliest);
