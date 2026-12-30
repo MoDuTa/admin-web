@@ -89,9 +89,17 @@ export const stationCommands: Record<string, Command> = {
       (body?.resolution === "NO_ISSUE" || body?.resolution === "OTHER") && text(body.memo) },
 };
 
-export function localStation(row: Position, tenantId: string | null) {
+function localIdentity(row: Position, tenantId: string | null) {
   return validTenant(tenantId) && stationId(row?.stationId) && row.stationId.startsWith(tenantId + "-") &&
-    text(row.stationName) && coordinate(row.latitude, 90) && coordinate(row.longitude, 180);
+    text(row.stationName);
+}
+
+export function hasCoordinates(row: Position) {
+  return coordinate(row.latitude, 90) && coordinate(row.longitude, 180);
+}
+
+export function localStation(row: Position, tenantId: string | null) {
+  return localIdentity(row, tenantId) && hasCoordinates(row);
 }
 
 export function localBeacon(row: Beacon, tenantId: string | null) {
@@ -103,7 +111,12 @@ export function localBeacon(row: Beacon, tenantId: string | null) {
 }
 
 export function validStation(row: Station, tenantId: string | null) {
-  if (!localStation(row, tenantId) || !text(row.status) || !Object.hasOwn(stationStates, row.status)) return false;
+  return validInventoryRow(row, tenantId) && hasCoordinates(row);
+}
+
+// Inventory can still be read in the table if a coordinate cannot be plotted.
+export function validInventoryRow(row: Station, tenantId: string | null) {
+  if (!localIdentity(row, tenantId) || !text(row.status) || !Object.hasOwn(stationStates, row.status)) return false;
   const stock = row.inventory;
   if (!stock || (row.status === "CLOSED") !== (stock.status === "CLOSED")) return false;
   if (stock.status === "INITIAL") return stock.availableCount === 0 && stock.stockChangedAt === null && timestamp(stock.appliedAt);
@@ -192,20 +205,30 @@ export async function collectStations<T extends Position>(
   const cursors = new Set<string>();
   let cursor: string | undefined;
   let lastDisplay = -Infinity;
-  while (!signal.aborted) {
-    const { httpStatus, data, page } = await load(cursor);
-    if (signal.aborted) return;
-    if (httpStatus !== 200 || !Array.isArray(data) || !data.every(accept) || page?.size !== 100 ||
-      data.length > page.size || page.nextCursor !== null && (!text(page.nextCursor) || cursors.has(page.nextCursor)))
-      throw new Error("대여소 목록 또는 다음 페이지 정보를 확인할 수 없습니다.");
-    for (const row of data) sites.set(row.stationId, row);
-    if (page.nextCursor === null) return Array.from(sites.values());
-    if (Date.now() - lastDisplay >= 120) {
-      progress(Array.from(sites.values()));
-      lastDisplay = Date.now();
+  let pending = false;
+  try {
+    while (!signal.aborted) {
+      const { httpStatus, data, page } = await load(cursor);
+      if (signal.aborted) return;
+      if (httpStatus !== 200 || !Array.isArray(data) || !data.every(accept) || page?.size !== 100 ||
+        data.length > page.size || page.nextCursor !== null && (!text(page.nextCursor) || cursors.has(page.nextCursor)))
+        throw new Error("대여소 목록 또는 다음 페이지 정보를 확인할 수 없습니다.");
+      for (const row of data) sites.set(row.stationId, row);
+      pending = true;
+      if (page.nextCursor === null) return Array.from(sites.values());
+      if (Date.now() - lastDisplay >= 120) {
+        progress(Array.from(sites.values()));
+        lastDisplay = Date.now();
+        pending = false;
+      }
+      cursor = page.nextCursor;
+      cursors.add(cursor);
     }
-    cursor = page.nextCursor;
-    cursors.add(cursor);
+  } catch (error) {
+    // A later cursor can fail before the next throttled display. Keep valid
+    // pages, including replacements of previously displayed stations.
+    if (pending && !signal.aborted) progress(Array.from(sites.values()));
+    throw error;
   }
 }
 

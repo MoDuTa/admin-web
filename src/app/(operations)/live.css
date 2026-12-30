@@ -54,3 +54,65 @@
   .live table { min-width: 520px; }
   .live .panel { overflow-x: auto; }
 }
+.live .map-filters { margin-top: 0; }
+.live .map-filters label:first-child { flex: 1 1 190px; }
+.live .map-filters select { min-width: 122px; }
+.live .inventory-totals { grid-template-columns: repeat(5,minmax(0,1fr)); gap: 10px; }
+.inventory-totals dt { display: flex; align-items: center; gap: 6px; }
+.inventory-totals svg { width: 16px; height: 16px; flex: none; }
+.inventory-totals > div:nth-child(4) svg { color: #c44d1e; }
+.inventory-layout { display: grid; grid-template-columns: minmax(0,1fr) clamp(275px,23vw,345px); gap: 18px; margin-bottom: 16px; }
+.map-info { padding: 20px; border: 1px solid #d8e3dc; border-radius: 12px; min-width: 0; }
+.live .map-info h3 { color: #075c4d; background: #eef7f3; border-radius: 8px; padding: 12px; }
+.map-info dl { margin-block: 16px; font-size: 13px; }
+.map-info dl > div { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-top: 1px solid #e6eee9; }
+.map-info dt { color: #576d63; flex: none; }
+.map-info dd { text-align: right; font-variant-numeric: tabular-nums; }
+.map-info .primary { width: 100%; }
+.map-actions, .map-legend, .map-legend span, .live .road-map button:where(:not(.map-symbol)) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.map-actions { margin-bottom: 10px; }
+.live .road-map button:where(:not(.map-symbol)) { justify-content: center; min-height: 34px; padding: 6px 10px; font-size: 13px; }
+.map-legend { margin-right: auto; gap: 10px; font-size: 12px; font-weight: 550; }
+.road-map [data-tone=stock] { --pin: #087656; }
+.road-map [data-tone=empty] { --pin: #c34812; }
+.road-map [data-tone=inactive] { --pin: #454462; }
+.road-map [data-tone=unknown] { --pin: #687580; }
+.road-map [data-tone=cluster] { --pin: #195d99; }
+.map-legend span::before { content: ""; background: var(--pin); width: 10px; height: 10px; border-radius: 50%; }
+.map-legend span[data-tone=inactive]::before { border-radius: 2px; }
+.map-canvas {
+  isolation: isolate; position: relative; overflow: hidden; height: clamp(400px,48vh,620px);
+  background: #eef5f0; border: 1px solid #c9dbd2; border-radius: 12px;
+}
+.map-canvas img { max-width: none; }
+.live .map-canvas button.map-symbol {
+  display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0; min-height: 0; white-space: nowrap;
+  background: var(--pin); color: white; border: 2px solid white; border-radius: 50%;
+  font: 750 15px/1 Pretendard, sans-serif; box-shadow: 0 2px 6px #12291c48; cursor: pointer;
+}
+.live .map-canvas button.map-symbol:focus-visible { outline: 4px double #071b15; outline-offset: 3px; }
+.live .map-canvas button.map-symbol[data-tone=cluster] { font-size: 12px; box-shadow: 0 0 0 3px #195d9933, 0 2px 6px #12291c48; }
+.live .map-canvas button.map-symbol[data-tone=inactive] { border-radius: 10px; }
+.live .map-canvas button.map-symbol[data-active=true] { outline: 3px solid #132f27; box-shadow: 0 0 0 6px #ffffffae; }
+.map-symbol:hover { transform: scale(1.08); }
+.map-progress { position: absolute; top: 44%; width: 100%; text-align: center; color: #075c4d; font-weight: 600; }
+.map-zoom { position: absolute; right: 12px; top: 12px; box-shadow: 0 2px 8px #12291c20; border-radius: 8px; }
+.live .map-zoom button { width: 38px; height: 38px; padding: 0; }
+.live .map-zoom button:first-child { border-radius: 8px 8px 0 0; }
+.live .map-zoom button:last-child { border-radius: 0 0 8px 8px; border-top: none; }
+@media(max-width: 1100px) {
+  .inventory-layout { grid-template-columns: minmax(0,1fr); }
+  .live .inventory-totals > div { padding: 12px; }
+}
+@media(max-width: 760px) {
+  .live .inventory-totals { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; margin-block: 12px; }
+  .live .inventory-totals > div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 8px 10px; gap: 4px; }
+  .inventory-totals > div:first-child { grid-column: 1/-1; }
+  .live .inventory-totals dt { font-size: 12px; }
+  .live .map-filters label:first-child { flex-basis: 100%; }
+  .live .map-filters label:not(:first-child) { flex: 1 1 44%; }
+  .live .map-filters select { min-width: 0; }
+  .map-legend { flex-basis: 100%; margin-bottom: 6px; gap: 8px; }
+  .map-canvas { height: clamp(300px,46vh,420px); }
+  .map-info { padding: 16px; }
+}

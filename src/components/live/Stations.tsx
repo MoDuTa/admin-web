@@ -6,8 +6,9 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import type { Menu } from "@/lib/admin/navigation";
 import { forecastStatus } from "@/lib/admin/field";
-import { call } from "@/lib/admin/client";
-import { collectStations, localBeacon, stationStates, stockLabel, validStation,
+import { call, RequestError } from "@/lib/admin/client";
+import { inventoryLabels, stockMatches } from "@/lib/admin/inventory-map";
+import { collectStations, hasCoordinates, validInventoryRow, localBeacon, stationStates, stockLabel, validStation,
   type Station, type Beacon, type Position } from "@/lib/admin/stations";
 import { date, usePages, values } from "./AccountParts";
 import { type Props, unknownResult } from "./AssetParts";
@@ -28,7 +29,9 @@ function useDirectory<T extends Position>(profile: Props["profile"], command: st
     ).then(rows => {
       if (rows && !controller.signal.aborted) set({ rows, finished: true });
     }).catch(error => {
-      if (!controller.signal.aborted) set(prev => ({ ...prev, error: error instanceof Error ? error.message : unknownResult }));
+      if (controller.signal.aborted) return;
+      const denied = error instanceof RequestError && [401, 403].includes(error.status);
+      set(prev => ({ rows: denied ? [] : prev.rows, error: error instanceof Error ? error.message : unknownResult }));
     });
     return () => controller.abort();
   }, [profile, command, valid, attempt, active]);
@@ -37,7 +40,7 @@ function useDirectory<T extends Position>(profile: Props["profile"], command: st
     <p role="alert">전체 목록을 불러오지 못했습니다. 현재 {result.rows.length}곳만 확인했습니다. {result.error}</p>
     <button onClick={refresh}>다시 시도</button>
   </div> : !result.finished ? <p role="status">전체 대여소 조회 중 · {result.rows.length}곳 수신</p> : null;
-  return { rows: result.rows, finished: result.finished, feedback, refresh };
+  return { rows: result.rows, attempt, finished: result.finished, loading: !result.finished && !result.error, feedback, refresh };
 }
 
 const pageSize = 10;
@@ -57,20 +60,24 @@ function matches(row: Position, keyword: string) {
 
 function Directory({ profile, inventory }: Props & { inventory: boolean }) {
   const [map, showMap] = useState(inventory);
-  const [filter, setFilter] = useState({ keyword: "", status: "" });
+  const [filter, setFilter] = useState({ keyword: "", status: "", stock: "" });
   const [target, open] = useState("");
   const [message, notify] = useState("");
-  const [selection, select] = useState("");
+  const [selection, select] = useState<{ id: string; attempt: number } | null>(null);
   // STN-04 has no keyword parameter. Search all pages rather than the current ten rows.
-  const full = map || !!filter.keyword;
+  const full = inventory || map || !!filter.keyword;
   const page = usePages<Station>(profile, "stationList", undefined, !full);
-  const directory = useDirectory(profile, "stationList", full, validStation);
+  const directory = useDirectory(profile, "stationList", full, inventory ? validInventoryRow : validStation);
   const rows = useMemo(() => full
-    ? directory.rows.filter(row => (!filter.status || row.status === filter.status) && matches(row, filter.keyword))
+    ? directory.rows.filter(row => (!filter.status || row.status === filter.status) &&
+      stockMatches(row, filter.stock) && matches(row, filter.keyword))
     : page.data ?? [], [full, filter, directory.rows, page.data]);
-  const selected = Math.max(0, rows.findIndex(row => row.stationId === selection));
+  const selected = Math.max(0, rows.findIndex(row => row.stationId === selection?.id));
   const first = Math.floor(selected / pageSize) * pageSize;
-  const go = (index: number) => select(rows[index].stationId);
+  // Preserve the selected row across a reload, without replaying a previous
+  // click when its station reappears on a later page.
+  const focus = selection?.attempt === directory.attempt && selection.id === rows[selected]?.stationId ? selection : null;
+  const go = (index: number) => select({ id: rows[index].stationId, attempt: directory.attempt });
   const close = () => open("");
   const editor = { profile, close, saved: (text: string) => {
     notify(text);
@@ -79,24 +86,29 @@ function Directory({ profile, inventory }: Props & { inventory: boolean }) {
     else page.refresh();
   } };
   const search = (form: HTMLFormElement, nextMap = map) => {
-    const { status } = values(form);
+    const { status, stock = "" } = values(form);
     const keyword = form.querySelector<HTMLInputElement>('input[type="search"]')!.value.trim();
     showMap(nextMap);
-    select("");
-    setFilter({ keyword, status });
+    select(null);
+    setFilter({ keyword, status, stock });
     notify("");
     // Only the status and the opaque cursor are accepted by the server.
-    if (!nextMap && !keyword) page.search(form);
+    if (!inventory && !nextMap && !keyword) page.search(form);
   };
   return <section className="panel">
-    <form className="toolbar" onSubmit={e => { e.preventDefault(); search(e.currentTarget); }}>
+    <form className={inventory ? "toolbar map-filters" : "toolbar"} onSubmit={e => { e.preventDefault(); search(e.currentTarget); }}>
       <label>대여소명·번호<input type="search" placeholder="이름 또는 번호 일부"/></label>
       <label>운영 상태<select name="status"><option value="">전체</option>
         {Object.entries(stationStates).map(([key, value]) => <option key={key} value={key}>{value}</option>)}
       </select></label>
-      <button>조회</button>
+      {inventory && <label>재고 상태<select name="stock">
+        <option value="">전체</option><option value="stock">1대 이상</option>
+        <option value="empty">0대</option><option value="unknown">미확인</option>
+        {Object.entries(inventoryLabels).map(([key, value]) => <option key={key} value={key}>{value}</option>)}
+      </select></label>}
+      <button className={inventory ? "primary" : undefined}>조회</button>
       <button type="button" onClick={e => { const form = e.currentTarget.form!; form.reset(); search(form); }}>초기화</button>
-      <button type="button" aria-pressed={map} onClick={e => search(e.currentTarget.form!, !map)}>{map ? "목록만 보기" : "전체 지도"}</button>
+      <button type="button" aria-pressed={map} onClick={e => inventory ? showMap(!map) : search(e.currentTarget.form!, !map)}>{map ? "목록만 보기" : "전체 지도"}</button>
       {!inventory && <button className="primary ml-auto" type="button" onClick={() => open("new")}>대여소 등록</button>}
     </form>
     {message && <p role="status">{message}</p>}
@@ -104,7 +116,9 @@ function Directory({ profile, inventory }: Props & { inventory: boolean }) {
     {!full && rows.some(row => !validStation(row, profile.tenantId) || filter.status && row.status !== filter.status) ?
       <p role="alert">{unknownResult}</p> :
       rows.length > 0 ? <>
-        {map && <StationMap profile={profile} rows={rows} selected={selected} select={go} open={open}/>}
+        {map && <StationMap profile={profile} rows={rows} selected={selected} focus={focus}
+          select={go} open={open} inventory={inventory} complete={!!directory.finished}
+          loading={directory.loading} filter={filter} refreshList={directory.refresh}/>}
         <div className="table-scroll"><table>
           <thead><tr><th>대여소</th><th>운영 상태</th><th>대여 가능</th><th>재고 반영</th><th>위도 · 경도</th></tr></thead>
           <tbody>{rows.slice(first, first + pageSize).map((row, index) => <tr key={row.stationId}
@@ -113,9 +127,10 @@ function Directory({ profile, inventory }: Props & { inventory: boolean }) {
               aria-pressed={map ? first + index === selected : undefined}>{row.stationName}</button>
               <div className="muted mt-1 max-w-60 text-xs">{row.stationId}</div></td>
             <td>{stationStates[row.status]}</td><td>{stockLabel(row.inventory)}</td>
-            <td>{date(row.inventory.appliedAt)}</td><td>{row.latitude}, {row.longitude}</td>
+            <td>{row.inventory.status === "DELAYED" && row.inventory.appliedAt && "마지막 정상 반영 "}{date(row.inventory.appliedAt)}</td><td>{hasCoordinates(row) ? row.latitude + ", " + row.longitude : "좌표 확인 필요"}</td>
           </tr>)}</tbody>
-        </table></div></> : (full ? directory.finished : page.data) && <p>조건에 맞는 대여소가 없습니다.</p>}
+        </table></div></> : (full ? directory.finished : page.data) && <p>{inventory && !directory.rows.length
+          ? "등록된 대여소가 없습니다." : "조건에 맞는 대여소가 없습니다."}</p>}
     {full ? <Pager total={rows.length} first={first} go={go} refresh={directory.refresh}/> : page.controls}
     {inventory && <p className="muted">{forecastStatus(rows[selected]?.stationId)} · <Link className="underline" href="/seoul/redistribution">재배치 현황</Link></p>}
     {target === "new" ? <StationDialog {...editor}/> : target && <StationReader {...editor} stationId={target}/>}
@@ -176,5 +191,5 @@ export function Stations({ profile, menu }: Props & { menu: Menu }) {
 
 function StationScreen({ profile, menu }: Props & { menu: Menu }) {
   return menu.path === "/seoul/beacons" ? <Beacons profile={profile}/> :
-    <Directory profile={profile} inventory={menu.path === "/seoul/inventory"}/>;
+    <Directory key={menu.path} profile={profile} inventory={menu.path === "/seoul/inventory"}/>;
 }

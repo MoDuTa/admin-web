@@ -2,6 +2,24 @@
 
 실행 환경과 로컬 검사 명령은 [README](../README.md)에 정리했다.
 
+## PR 4 현장 지도·재고 · 2026-12-30
+
+[이슈 #18](https://github.com/MoDuTa/admin-web/issues/18) · [WBS 3.2.4.4.1](https://docs.google.com/spreadsheets/d/1yUGJnFqO4EH9ueCh_frofyI9596Es-UPathFRgeWup4/edit?gid=822044532#gid=822044532&range=B213:C213) 중 현장 지도와 재고를 연결했다. [백엔드 4c748ca](https://github.com/MoDuTa/backend/tree/4c748ca0e4369158c46dc1a59739fd2be0be652c)와 대조해 기존 STN-04·05, 업무 명령 101개와 관리자 역할 7개를 유지했다. 지자체 대표·담당자만 소속 지자체의 지도를 조회한다.
+
+[구현과 검증 상세](pr4-naver-map.md)에 지도 실행 방법, 검색·필터·목록·상세 연동과 대체 분포도를 정리했다. 키보드로 마커를 선택할 수 있고 수동으로 이동한 지도의 범위를 유지한다. 부분 조회와 최종 집계를 구분하고 선택 지점의 목록과 상세가 다르면 재조회를 안내한다.
+
+| 구분 | 통과 | 범위 |
+|---|---:|---|
+| 단위 | 366 | 기존 344건과 로더 9건, 격자·묶음 5건, 재고·설정·부분 수신 8건 |
+| 인증·플랫폼·작업 공간·CI 정책 | 112 | 19 + 30 + 30 + 33 |
+| 자동화 합계 | **478** | 대여소·지도 재실행 38건은 단위에 포함 |
+| Chrome 단일 / 공유 Redis와 Next 서버 2개 | 71 / 74 | 모의 Gateway, 모의 지도·대체 화면, 7개 역할 |
+| 격리 Redis 7.2.16 | 14 | ACL·만료·동시 갱신·세션 및 계정 복구 |
+
+Node 22.24.0에서 `npm ci`, ESLint, TypeScript, Next.js 프로덕션 빌드를 통과했다. `npm audit`과 `npm audit --omit=dev`에서 기존 경고 7건(Moderate 5, High 1, Critical 1)을 확인했다. 패키지와 잠금 파일은 그대로다. `PREPARE_ECR=false`로 `ci/images.py`의 linux/amd64 비루트 standalone 실행, HTTP 200, OCI 무결성 검사를 통과했다. 같은 이미지에서 실행 시점 지도 설정 두 종류와 미설정 시 대체 화면을 확인했다.
+
+실제 NAVER SDK와 모의 Gateway로 localhost Chrome 1440·1280·390px에서 서울·대전 도로 지도, 검색·선택, 이탈·복귀와 새로고침을 확인했다. 1,000·2,799·25,000개 합성 지점의 성능 시험은 모의 SDK에서만 실행했다. 실제 Gateway·Station·Rental과 EKS·CloudFront 통합 검증, AI 예측 연결은 남아 있다.
+
 ## PR 3 자산·현장 운영 · 2026-12-29
 
 [관리자 웹 #15](https://github.com/MoDuTa/admin-web/pull/15) 병합 후 깨끗한 `admin-web-pr1`에서 `origin/develop`의 [085bc77](https://github.com/MoDuTa/admin-web/commit/085bc77aad0869738c1ef89d6a1e7b4024a007bb)을 기준으로 `feat/admin-assets-field-operations`를 시작했다. 기존 작업 트리와 분리 패치는 보존했다. 인증, Redis, 계정, 지자체와 정책 처리 코드는 유지했다.
